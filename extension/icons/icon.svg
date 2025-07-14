@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+    <!-- Background circle -->
+    <circle cx="64" cy="64" r="60" fill="#0060df"/>
+
+    <!-- Download arrow -->
+    <path d="M64 30 L64 80 M50 66 L64 80 L78 66"
+          stroke="white"
+          stroke-width="8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          fill="none"/>
+
+    <!-- Play button -->
+    <path d="M40 90 L88 90 L64 110 Z"
+          fill="white"/>
+</svg>

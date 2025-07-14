@@ -1,0 +1,13 @@
+{
+  "name": "ytdlp-downloader-build",
+  "version": "1.0.0",
+  "description": "Build scripts for yt-dlp downloader extension.",
+  "scripts": {
+    "build": "bun run build.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "chalk": "^5.3.0",
+    "web-ext": "^8.7.1"
+  }
+}

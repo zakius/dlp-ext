@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="UTF-8">
+    <title>yt-dlp Downloader Options</title>
+    <link rel="stylesheet" href="options.css">
+</head>
+
+<body>
+    <div class="container">
+        <h1>Settings</h1>
+        <form id="options-form">
+            <div class="form-group">
+                <label for="ytdlp-path">Path to yt-dlp</label>
+                <input type="text" id="ytdlp-path" placeholder="yt-dlp">
+                <p class="description">
+                    Full path to the yt-dlp executable. If it's in your system's PATH, you can just use "yt-dlp" or
+                    "yt-dlp.exe".
+                </p>
+            </div>
+            <div class="form-group">
+                <label for="ytdlp-args">yt-dlp Arguments</label>
+                <textarea id="ytdlp-args" rows="4"></textarea>
+                <p class="description">
+                    Custom arguments for yt-dlp. The download URL will be appended automatically.
+                    <br>
+                    <strong>Warning:</strong> For progress reporting, you must include <code>--progress</code> and
+                    <code>--newline</code>.
+                </p>
+            </div>
+            <div class="buttons">
+                <button type="submit" id="save-btn">Save</button>
+                <button type="button" id="reset-btn">Reset to Defaults</button>
+            </div>
+        </form>
+        <div id="status"></div>
+    </div>
+    <script src="options.js"></script>
+</body>
+
+</html>
