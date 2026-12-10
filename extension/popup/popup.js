@@ -25,25 +25,23 @@ function getConnectorDownloadInfo() {
     const os = platformInfo?.os || 'linux';
     const arch = platformInfo?.arch || 'x86-64';
     const isArm = arch === 'arm64' || arch === 'aarch64' || arch === 'arm';
-    const isChromium = browser.runtime.getURL('').startsWith('chrome-extension://');
-    const chromeFlag = isChromium && browser.runtime.id ? ` --chrome-id=${browser.runtime.id}` : '';
 
     let asset = 'ytdlp_connector_linux_amd64';
     let label = 'Linux x64';
-    let cmd = `./${asset} install --with-deps${chromeFlag}`;
+    let cmd = `chmod +x ${asset} && ./${asset}`;
 
     if (os === 'win') {
         asset = 'ytdlp_connector_windows_amd64.exe';
         label = 'Windows x64';
-        cmd = `.\\${asset} install --with-deps${chromeFlag}`;
+        cmd = `.\\${asset}`;
     } else if (os === 'mac') {
         asset = isArm ? 'ytdlp_connector_macos_arm64' : 'ytdlp_connector_macos_amd64';
         label = isArm ? 'macOS Apple Silicon' : 'macOS Intel';
-        cmd = `chmod +x ${asset} && ./${asset} install --with-deps${chromeFlag}`;
+        cmd = `chmod +x ${asset} && ./${asset}`;
     } else if (os === 'linux') {
         asset = isArm ? 'ytdlp_connector_linux_arm64' : 'ytdlp_connector_linux_amd64';
         label = isArm ? 'Linux ARM64' : 'Linux x64';
-        cmd = `chmod +x ${asset} && ./${asset} install --with-deps${chromeFlag}`;
+        cmd = `chmod +x ${asset} && ./${asset}`;
     }
 
     return {

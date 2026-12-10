@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	nativeHostName = "ytdlp_connector"
-	extensionID    = "ytdlp-downloader@example.com"
+	nativeHostName           = "ytdlp_connector"
+	extensionID              = "ytdlp-downloader@example.com"
+	defaultChromeExtensionID = "pppkojhiibifapofajmalniikgomljnm"
 )
 
 type firefoxManifest struct {
@@ -30,6 +31,11 @@ type chromiumManifest struct {
 	Path           string   `json:"path"`
 	Type           string   `json:"type"`
 	AllowedOrigins []string `json:"allowed_origins"`
+}
+
+// getConnectorInstallDir returns a browser-neutral directory for the connector binary.
+func getConnectorInstallDir() string {
+	return getStateDir()
 }
 
 func getNativeHostDir() (string, error) {
@@ -59,6 +65,7 @@ func getChromiumHostDirs() []string {
 			filepath.Join(home, ".config", "chromium", "NativeMessagingHosts"),
 			filepath.Join(home, ".config", "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
 			filepath.Join(home, ".config", "microsoft-edge", "NativeMessagingHosts"),
+			filepath.Join(home, ".config", "vivaldi", "NativeMessagingHosts"),
 		}
 	case "darwin":
 		base := filepath.Join(home, "Library", "Application Support")
@@ -67,6 +74,7 @@ func getChromiumHostDirs() []string {
 			filepath.Join(base, "Chromium", "NativeMessagingHosts"),
 			filepath.Join(base, "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
 			filepath.Join(base, "Microsoft Edge", "NativeMessagingHosts"),
+			filepath.Join(base, "Vivaldi", "NativeMessagingHosts"),
 		}
 	default:
 		return nil
@@ -81,10 +89,6 @@ func installedBinaryName() string {
 }
 
 func isRunningFromInstalledDir() bool {
-	hostDir, err := getNativeHostDir()
-	if err != nil {
-		return false
-	}
 	exePath, err := os.Executable()
 	if err != nil {
 		return false
@@ -92,13 +96,15 @@ func isRunningFromInstalledDir() bool {
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
 	}
-	targetBin := filepath.Join(hostDir, installedBinaryName())
-	if s1, err1 := os.Stat(exePath); err1 == nil {
-		if s2, err2 := os.Stat(targetBin); err2 == nil {
-			return os.SameFile(s1, s2)
-		}
+	installDir := getConnectorInstallDir()
+	if isInsideDir(exePath, installDir) {
+		return true
 	}
-	return isInsideDir(exePath, hostDir)
+	// Also treat legacy Mozilla dir installs as installed.
+	if hostDir, err := getNativeHostDir(); err == nil && isInsideDir(exePath, hostDir) {
+		return true
+	}
+	return false
 }
 
 func copyFile(src, dst string) error {
@@ -133,13 +139,18 @@ func copyFile(src, dst string) error {
 	return nil
 }
 
-func Install(chromeExtensionID string) error {
+func Install(extraChromeID string) error {
+	installDir := getConnectorInstallDir()
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		return fmt.Errorf("create install directory %s: %w", installDir, err)
+	}
+
 	hostDir, err := getNativeHostDir()
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(hostDir, 0o755); err != nil {
-		return fmt.Errorf("create host directory %s: %w", hostDir, err)
+		return fmt.Errorf("create Firefox host directory %s: %w", hostDir, err)
 	}
 
 	exePath, err := os.Executable()
@@ -150,7 +161,7 @@ func Install(chromeExtensionID string) error {
 		exePath = resolved
 	}
 
-	targetBin := filepath.Join(hostDir, installedBinaryName())
+	targetBin := filepath.Join(installDir, installedBinaryName())
 
 	sameFile := false
 	if s1, err1 := os.Stat(exePath); err1 == nil {
@@ -166,7 +177,7 @@ func Install(chromeExtensionID string) error {
 		}
 	}
 
-	// 1. Firefox manifest
+	// 1. Firefox manifest (points to neutral binary path)
 	ffManifest := firefoxManifest{
 		Name:              nativeHostName,
 		Description:       "Native connector for yt-dlp browser extension",
@@ -185,40 +196,45 @@ func Install(chromeExtensionID string) error {
 		return fmt.Errorf("write Firefox manifest: %w", err)
 	}
 
-	// 2. Chromium / Chrome / Brave / Edge manifest (when --chrome-id is provided)
+	// 2. Chromium / Chrome / Brave / Edge / Vivaldi manifests (always registered automatically!)
+	origins := []string{fmt.Sprintf("chrome-extension://%s/", defaultChromeExtensionID)}
+	if extra := strings.TrimSpace(extraChromeID); extra != "" && extra != defaultChromeExtensionID {
+		origins = append(origins, fmt.Sprintf("chrome-extension://%s/", extra))
+	}
+
+	chManifest := chromiumManifest{
+		Name:           nativeHostName,
+		Description:    "Native connector for yt-dlp browser extension",
+		Path:           targetBin,
+		Type:           "stdio",
+		AllowedOrigins: origins,
+	}
+	chData, err := json.MarshalIndent(chManifest, "", "  ")
+	if err != nil {
+		return err
+	}
+
 	chromeManifestPath := ""
-	chromeID := strings.TrimSpace(chromeExtensionID)
-	if chromeID != "" {
-		origin := fmt.Sprintf("chrome-extension://%s/", chromeID)
-		chManifest := chromiumManifest{
-			Name:           nativeHostName,
-			Description:    "Native connector for yt-dlp browser extension",
-			Path:           targetBin,
-			Type:           "stdio",
-			AllowedOrigins: []string{origin},
+	if runtime.GOOS == "windows" {
+		chromeManifestPath = filepath.Join(installDir, nativeHostName+"_chromium.json")
+		fmt.Printf("Writing Chromium manifest to: %s\n", chromeManifestPath)
+		if err := os.WriteFile(chromeManifestPath, append(chData, '\n'), 0o644); err != nil {
+			return fmt.Errorf("write Chromium manifest: %w", err)
 		}
-		chData, err := json.MarshalIndent(chManifest, "", "  ")
-		if err != nil {
-			return err
-		}
-		if runtime.GOOS == "windows" {
-			chromeManifestPath = filepath.Join(hostDir, nativeHostName+"_chromium.json")
-			fmt.Printf("Writing Chromium manifest to: %s\n", chromeManifestPath)
-			if err := os.WriteFile(chromeManifestPath, append(chData, '\n'), 0o644); err != nil {
-				return fmt.Errorf("write Chromium manifest: %w", err)
-			}
-		} else {
-			for _, dir := range getChromiumHostDirs() {
-				parent := filepath.Dir(dir)
-				// Always write to Chrome/Chromium dirs, or any Chromium-based browser whose config dir exists.
-				if _, err := os.Stat(parent); err == nil || strings.Contains(dir, "google-chrome") || strings.Contains(dir, "chromium") || strings.Contains(dir, "Chrome") {
-					if err := os.MkdirAll(dir, 0o755); err != nil {
-						continue
-					}
-					p := filepath.Join(dir, nativeHostName+".json")
-					if err := os.WriteFile(p, append(chData, '\n'), 0o644); err == nil {
-						fmt.Printf("Writing Chromium manifest to: %s\n", p)
-					}
+	} else {
+		for _, dir := range getChromiumHostDirs() {
+			parent := filepath.Dir(dir)
+			// Write to Chrome & Chromium always, plus any other Chromium browser whose config dir exists.
+			if _, err := os.Stat(parent); err == nil ||
+				strings.Contains(dir, "google-chrome") ||
+				strings.Contains(dir, "chromium") ||
+				strings.Contains(dir, "Chrome") {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					continue
+				}
+				p := filepath.Join(dir, nativeHostName+".json")
+				if err := os.WriteFile(p, append(chData, '\n'), 0o644); err == nil {
+					fmt.Printf("Writing Chromium manifest to: %s\n", p)
 				}
 			}
 		}
@@ -228,25 +244,27 @@ func Install(chromeExtensionID string) error {
 		return err
 	}
 
-	fmt.Println("Installation completed successfully. Restart your browser if it was already running.")
+	fmt.Println("Registered for Firefox and Chromium-based browsers.")
 	return nil
 }
 
 func Uninstall() error {
+	installDir := getConnectorInstallDir()
 	hostDir, err := getNativeHostDir()
 	if err != nil {
 		return err
 	}
 
-	ffManifestPath := filepath.Join(hostDir, nativeHostName+".json")
-	chManifestPath := filepath.Join(hostDir, nativeHostName+"_chromium.json")
-	targetBin := filepath.Join(hostDir, installedBinaryName())
-
 	if err := unregisterPlatformHost(); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 	}
 
-	for _, p := range []string{ffManifestPath, chManifestPath} {
+	manifestFiles := []string{
+		filepath.Join(hostDir, nativeHostName+".json"),
+		filepath.Join(hostDir, nativeHostName+"_chromium.json"),
+		filepath.Join(installDir, nativeHostName+"_chromium.json"),
+	}
+	for _, p := range manifestFiles {
 		if err := os.Remove(p); err == nil {
 			fmt.Printf("Removed manifest: %s\n", p)
 		}
@@ -258,10 +276,13 @@ func Uninstall() error {
 		}
 	}
 
-	if err := os.Remove(targetBin); err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "Note: could not remove %s (%v) — you can delete it manually.\n", targetBin, err)
-	} else {
-		fmt.Printf("Removed binary: %s\n", targetBin)
+	for _, binPath := range []string{
+		filepath.Join(installDir, installedBinaryName()),
+		filepath.Join(hostDir, installedBinaryName()),
+	} {
+		if err := os.Remove(binPath); err == nil {
+			fmt.Printf("Removed binary: %s\n", binPath)
+		}
 	}
 
 	fmt.Println("Uninstall complete.")

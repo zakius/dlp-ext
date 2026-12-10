@@ -349,20 +349,20 @@
 
       let asset = 'ytdlp_connector_linux_amd64';
       let label = 'Linux x64';
-      let cmd = `chmod +x ${asset} && ./${asset} install --with-deps`;
+      let cmd = `chmod +x ${asset} && ./${asset}`;
 
       if (os === 'windows') {
         asset = 'ytdlp_connector_windows_amd64.exe';
         label = 'Windows x64';
-        cmd = `.\\${asset} install --with-deps`;
+        cmd = `.\\${asset}`;
       } else if (os === 'macos') {
         asset = isArm ? 'ytdlp_connector_macos_arm64' : 'ytdlp_connector_macos_amd64';
         label = isArm ? 'macOS Apple Silicon' : 'macOS Intel';
-        cmd = `chmod +x ${asset} && ./${asset} install --with-deps`;
+        cmd = `chmod +x ${asset} && ./${asset}`;
       } else if (isArm) {
         asset = 'ytdlp_connector_linux_arm64';
         label = 'Linux ARM64';
-        cmd = `chmod +x ${asset} && ./${asset} install --with-deps`;
+        cmd = `chmod +x ${asset} && ./${asset}`;
       }
 
       return { os, isArm, isFirefox, asset, label, cmd };
