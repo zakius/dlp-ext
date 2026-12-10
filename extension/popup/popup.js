@@ -373,6 +373,9 @@ function renderDownloads(downloads) {
 }
 
 function formatUpdateToast(updateStatus) {
+    if (updateStatus.code === 'all_up_to_date') {
+        return t('allUpToDate', { version: updateStatus.version || '' });
+    }
     if (updateStatus.code) {
         const key = `updateCode_${updateStatus.code}`;
         const translated = t(key);

@@ -91,6 +91,7 @@ let badgeClearTimer = null;
 let pendingDiagnosticsResolver = null;
 let didCheckUpdateThisSession = false;
 let didCheckConnectorUpdateThisSession = false;
+let manualConnectorCheckPending = false;
 
 let state = {
     connected: false,
@@ -335,7 +336,16 @@ function handleNativeMessage(msg) {
                     bgT("notifConnectorUpdate"),
                     bgT("notifConnectorUpdateBody", { version: msg.info.latestVersion })
                 );
+            } else if (manualConnectorCheckPending && !state.extensionUpdate?.available) {
+                state.updateStatus = {
+                    status: "up_to_date",
+                    code: "all_up_to_date",
+                    version: extVer,
+                    message: `Extension & connector are up to date (v${extVer}).`,
+                    at: Date.now(),
+                };
             }
+            manualConnectorCheckPending = false;
             updateBadge();
             persistSessionState();
             broadcastState();
@@ -674,6 +684,9 @@ async function handleRuntimeMessage(message) {
             case "check-update": {
                 const settings = await getSettings();
                 if (ensureNativeConnection(settings)) {
+                    if (message.force) {
+                        manualConnectorCheckPending = true;
+                    }
                     port.postMessage({
                         type: "check_update",
                         ytdlpPath: settings.ytdlpPath,
