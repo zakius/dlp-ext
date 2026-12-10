@@ -177,7 +177,7 @@ func verifySHA256IfAvailable(ctx context.Context, checksumsURL, assetName string
 
 // SelfUpdate downloads the latest connector binary and replaces the running executable
 // atomically on Linux/macOS and via rename-while-running on Windows.
-func SelfUpdate(ctx context.Context) (ConnectorUpdateInfo, error) {
+func SelfUpdate(ctx context.Context, onProgress ProgressCallback) (ConnectorUpdateInfo, error) {
 	info := CheckConnectorUpdate(ctx)
 	if info.Error != "" {
 		return info, fmt.Errorf("check release: %s", info.Error)
@@ -187,7 +187,7 @@ func SelfUpdate(ctx context.Context) (ConnectorUpdateInfo, error) {
 	}
 
 	LogInfo("Self-updating connector %s -> %s from %s", ConnectorVersion, info.LatestVersion, info.AssetURL)
-	data, err := httpDownloadBytes(ctx, info.AssetURL, 64<<20)
+	data, err := httpDownloadBytesWithProgress(ctx, info.AssetURL, 64<<20, "ytdlp-connector", onProgress)
 	if err != nil {
 		return info, fmt.Errorf("download connector update: %w", err)
 	}

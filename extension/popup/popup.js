@@ -70,13 +70,29 @@ function setActivePreset(preset) {
     });
 }
 
-function setBanner(level, text, actionLabel = null, onAction = null, busy = false) {
+function setBanner(level, text, actionLabel = null, onAction = null, busy = false, progress = null) {
     bannerEl.className = `banner ${level}`;
     bannerEl.textContent = '';
 
     const msg = document.createElement('div');
     msg.textContent = text;
     bannerEl.appendChild(msg);
+
+    if (busy && progress) {
+        if (progress.message) {
+            const pText = document.createElement('div');
+            pText.className = 'banner-code';
+            pText.textContent = progress.message;
+            bannerEl.appendChild(pText);
+        }
+        const track = document.createElement('div');
+        track.className = 'progress-track';
+        const fill = document.createElement('div');
+        fill.className = 'progress-fill';
+        fill.style.width = `${Math.max(2, Math.min(100, progress.percent || 0))}%`;
+        track.appendChild(fill);
+        bannerEl.appendChild(track);
+    }
 
     if (actionLabel && onAction) {
         const btn = document.createElement('button');
@@ -147,7 +163,8 @@ function renderBanner(state) {
             }),
             state.busyAction === 'self-update' ? t('updatingConnector') : t('updateConnectorBtn'),
             () => browser.runtime.sendMessage({ type: 'self-update' }),
-            state.busyAction === 'self-update'
+            state.busyAction === 'self-update',
+            state.busyProgress
         );
         return;
     }
@@ -161,7 +178,8 @@ function renderBanner(state) {
             }),
             state.busyAction === 'self-update' ? t('updatingConnector') : t('updateConnectorBtn'),
             () => browser.runtime.sendMessage({ type: 'self-update' }),
-            state.busyAction === 'self-update'
+            state.busyAction === 'self-update',
+            state.busyProgress
         );
         return;
     }
@@ -173,7 +191,8 @@ function renderBanner(state) {
             t('ytdlpMissing'),
             state.busyAction === 'setup-tools' ? t('installingTools') : t('installToolsBtn'),
             () => browser.runtime.sendMessage({ type: 'setup-tools' }),
-            state.busyAction === 'setup-tools'
+            state.busyAction === 'setup-tools',
+            state.busyProgress
         );
         return;
     }
@@ -183,7 +202,8 @@ function renderBanner(state) {
             t('jsRuntimeMissing'),
             state.busyAction === 'setup-tools' ? t('installingTools') : t('installToolsBtn'),
             () => browser.runtime.sendMessage({ type: 'setup-tools' }),
-            state.busyAction === 'setup-tools'
+            state.busyAction === 'setup-tools',
+            state.busyProgress
         );
         return;
     }

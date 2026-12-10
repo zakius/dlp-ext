@@ -24,12 +24,15 @@ func ManagedBinDir() string {
 	return filepath.Join(getStateDir(), "bin")
 }
 
+// ProgressCallback receives live download/setup progress updates.
+type ProgressCallback func(tool, stage string, percent int, message string)
+
 // RuntimeProvider abstracts installing/updating a JS runtime so switching from
 // Deno to QuickJS-NG later requires no changes to the caller.
 type RuntimeProvider interface {
 	Name() string
 	BinaryName() string
-	Install(ctx context.Context, destDir string) (string, error)
+	Install(ctx context.Context, destDir string, onProgress ProgressCallback) (string, error)
 	Update(ctx context.Context, binPath string) UpdateResult
 }
 
@@ -73,7 +76,7 @@ func denoAssetName() (string, error) {
 	}
 }
 
-func (p denoProvider) Install(ctx context.Context, destDir string) (string, error) {
+func (p denoProvider) Install(ctx context.Context, destDir string, onProgress ProgressCallback) (string, error) {
 	asset, err := denoAssetName()
 	if err != nil {
 		return "", err
@@ -85,11 +88,14 @@ func (p denoProvider) Install(ctx context.Context, destDir string) (string, erro
 	url := "https://github.com/denoland/deno/releases/latest/download/" + asset
 	LogInfo("Downloading Deno from %s", url)
 
-	zipData, err := httpDownloadBytes(ctx, url, 150<<20)
+	zipData, err := httpDownloadBytesWithProgress(ctx, url, 150<<20, "deno", onProgress)
 	if err != nil {
 		return "", fmt.Errorf("download deno: %w", err)
 	}
 
+	if onProgress != nil {
+		onProgress("deno", "extracting", 100, "Extracting deno...")
+	}
 	destPath := filepath.Join(destDir, p.BinaryName())
 	if err := extractSingleFileFromZip(zipData, p.BinaryName(), destPath); err != nil {
 		return "", fmt.Errorf("extract deno: %w", err)
@@ -123,7 +129,7 @@ func (p denoProvider) Update(ctx context.Context, binPath string) UpdateResult {
 	if err != nil {
 		// Fall back to re-downloading latest zip into our managed dir if `deno upgrade` failed.
 		if isInsideDir(binPath, ManagedBinDir()) {
-			if _, dlErr := p.Install(ctx, ManagedBinDir()); dlErr == nil {
+			if _, dlErr := p.Install(ctx, ManagedBinDir(), nil); dlErr == nil {
 				return UpdateResult{Status: "updated", Message: "Deno updated to latest release."}
 			}
 		}
@@ -164,7 +170,7 @@ func quickjsAssetName() (string, error) {
 	}
 }
 
-func (p quickjsProvider) Install(ctx context.Context, destDir string) (string, error) {
+func (p quickjsProvider) Install(ctx context.Context, destDir string, onProgress ProgressCallback) (string, error) {
 	asset, err := quickjsAssetName()
 	if err != nil {
 		return "", err
@@ -176,7 +182,7 @@ func (p quickjsProvider) Install(ctx context.Context, destDir string) (string, e
 	url := "https://github.com/quickjs-ng/quickjs/releases/latest/download/" + asset
 	LogInfo("Downloading quickjs-ng from %s", url)
 
-	data, err := httpDownloadBytes(ctx, url, 32<<20)
+	data, err := httpDownloadBytesWithProgress(ctx, url, 32<<20, "quickjs", onProgress)
 	if err != nil {
 		return "", fmt.Errorf("download quickjs-ng: %w", err)
 	}
@@ -192,7 +198,7 @@ func (p quickjsProvider) Update(ctx context.Context, binPath string) UpdateResul
 	if !isInsideDir(binPath, ManagedBinDir()) {
 		return UpdateResult{Status: "skipped", Message: "QuickJS is managed externally."}
 	}
-	if _, err := p.Install(ctx, ManagedBinDir()); err != nil {
+	if _, err := p.Install(ctx, ManagedBinDir(), nil); err != nil {
 		return UpdateResult{Status: "error", Message: err.Error()}
 	}
 	return UpdateResult{Status: "updated", Message: "QuickJS updated to latest release."}
@@ -215,7 +221,7 @@ func ytdlpAssetName() (string, error) {
 	}
 }
 
-func InstallManagedYtdlp(ctx context.Context) (string, error) {
+func InstallManagedYtdlp(ctx context.Context, onProgress ProgressCallback) (string, error) {
 	asset, err := ytdlpAssetName()
 	if err != nil {
 		return "", err
@@ -231,7 +237,7 @@ func InstallManagedYtdlp(ctx context.Context) (string, error) {
 	url := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/" + asset
 	LogInfo("Downloading yt-dlp from %s", url)
 
-	data, err := httpDownloadBytes(ctx, url, 120<<20)
+	data, err := httpDownloadBytesWithProgress(ctx, url, 120<<20, "yt-dlp", onProgress)
 	if err != nil {
 		return "", fmt.Errorf("download yt-dlp: %w", err)
 	}
@@ -244,12 +250,12 @@ func InstallManagedYtdlp(ctx context.Context) (string, error) {
 
 // SetupDependencies ensures yt-dlp and the requested JS runtime (default: deno)
 // are installed, downloading standalone binaries into ManagedBinDir if missing.
-func SetupDependencies(ctx context.Context, ytdlpPath string, runtimeName string) ([]string, error) {
+func SetupDependencies(ctx context.Context, ytdlpPath string, runtimeName string, onProgress ProgressCallback) ([]string, error) {
 	var actions []string
 	tools := DetectTools(ctx, ytdlpPath)
 
 	if !tools.Ytdlp.Found {
-		p, err := InstallManagedYtdlp(ctx)
+		p, err := InstallManagedYtdlp(ctx, onProgress)
 		if err != nil {
 			return actions, err
 		}
@@ -267,7 +273,7 @@ func SetupDependencies(ctx context.Context, ytdlpPath string, runtimeName string
 	}
 
 	if !tools.JSRuntime.Found || (runtimeName != "" && tools.JSRuntime.Name != provider.Name()) {
-		p, err := provider.Install(ctx, ManagedBinDir())
+		p, err := provider.Install(ctx, ManagedBinDir(), onProgress)
 		if err != nil {
 			return actions, err
 		}
@@ -331,6 +337,10 @@ func isUserManagedPath(binPath string) bool {
 }
 
 func httpDownloadBytes(ctx context.Context, url string, maxBytes int64) ([]byte, error) {
+	return httpDownloadBytesWithProgress(ctx, url, maxBytes, "", nil)
+}
+
+func httpDownloadBytesWithProgress(ctx context.Context, url string, maxBytes int64, tool string, onProgress ProgressCallback) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
@@ -349,14 +359,59 @@ func httpDownloadBytes(ctx context.Context, url string, maxBytes int64) ([]byte,
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, err
+
+	total := resp.ContentLength
+	var out bytes.Buffer
+	if total > 0 && total <= maxBytes {
+		out.Grow(int(total))
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("download exceeded size limit (%d bytes)", maxBytes)
+
+	buf := make([]byte, 64*1024)
+	var downloaded int64
+	lastPct := -1
+	lastReport := time.Time{}
+
+	if onProgress != nil {
+		onProgress(tool, "downloading", 0, fmt.Sprintf("Downloading %s...", tool))
 	}
-	return data, nil
+
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > maxBytes {
+				return nil, fmt.Errorf("download exceeded size limit (%d bytes)", maxBytes)
+			}
+			out.Write(buf[:n])
+
+			if onProgress != nil {
+				pct := 0
+				if total > 0 {
+					pct = int((downloaded * 100) / total)
+					if pct > 100 {
+						pct = 100
+					}
+				}
+				if pct != lastPct && (time.Since(lastReport) >= 150*time.Millisecond || pct == 100) {
+					lastPct = pct
+					lastReport = time.Now()
+					msg := fmt.Sprintf("Downloading %s... %d%% (%.1f / %.1f MB)",
+						tool, pct, float64(downloaded)/(1<<20), float64(total)/(1<<20))
+					if total <= 0 {
+						msg = fmt.Sprintf("Downloading %s... %.1f MB", tool, float64(downloaded)/(1<<20))
+					}
+					onProgress(tool, "downloading", pct, msg)
+				}
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	return out.Bytes(), nil
 }
 
 func extractSingleFileFromZip(zipData []byte, targetBaseName, destPath string) error {

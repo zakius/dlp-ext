@@ -80,6 +80,27 @@ func installedBinaryName() string {
 	return nativeHostName
 }
 
+func isRunningFromInstalledDir() bool {
+	hostDir, err := getNativeHostDir()
+	if err != nil {
+		return false
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	targetBin := filepath.Join(hostDir, installedBinaryName())
+	if s1, err1 := os.Stat(exePath); err1 == nil {
+		if s2, err2 := os.Stat(targetBin); err2 == nil {
+			return os.SameFile(s1, s2)
+		}
+	}
+	return isInsideDir(exePath, hostDir)
+}
+
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {

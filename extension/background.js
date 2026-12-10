@@ -80,6 +80,7 @@ let state = {
     connectorUpdate: null,
     updateStatus: null,
     busyAction: null, // "self-update" | "setup-tools" | null
+    busyProgress: null, // { action, tool, stage, percent, message }
     downloads: [],
 };
 
@@ -305,6 +306,7 @@ function handleNativeMessage(msg) {
         }
 
         case "self_update_result": {
+            state.busyProgress = null;
             state.updateStatus = {
                 status: msg.status,
                 message: msg.message,
@@ -331,8 +333,21 @@ function handleNativeMessage(msg) {
             break;
         }
 
+        case "setup_progress": {
+            state.busyProgress = {
+                action: msg.action || state.busyAction,
+                tool: msg.tool || "",
+                stage: msg.stage || "",
+                percent: typeof msg.percent === "number" ? msg.percent : 0,
+                message: msg.message || "",
+            };
+            broadcastState();
+            break;
+        }
+
         case "setup_result": {
             state.busyAction = null;
+            state.busyProgress = null;
             if (msg.tools && state.connectorInfo) {
                 state.connectorInfo.tools = msg.tools;
             }

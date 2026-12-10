@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -130,7 +132,17 @@ func runNativeHost() {
 
 		case "self_update":
 			go func() {
-				info, err := SelfUpdate(ctx)
+				onProgress := func(tool, stage string, percent int, message string) {
+					_ = proto.Send(map[string]any{
+						"type":    "setup_progress",
+						"action":  "self-update",
+						"tool":    tool,
+						"stage":   stage,
+						"percent": percent,
+						"message": message,
+					})
+				}
+				info, err := SelfUpdate(ctx, onProgress)
 				if err != nil {
 					_ = proto.Send(map[string]any{
 						"type":    "self_update_result",
@@ -165,7 +177,17 @@ func runNativeHost() {
 			ytPath := msg.YtdlpPath
 			rtName := msg.Runtime
 			go func() {
-				actions, err := SetupDependencies(ctx, ytPath, rtName)
+				onProgress := func(tool, stage string, percent int, message string) {
+					_ = proto.Send(map[string]any{
+						"type":    "setup_progress",
+						"action":  "setup-tools",
+						"tool":    tool,
+						"stage":   stage,
+						"percent": percent,
+						"message": message,
+					})
+				}
+				actions, err := SetupDependencies(ctx, ytPath, rtName, onProgress)
 				if err != nil {
 					_ = proto.Send(map[string]any{
 						"type":    "setup_result",
@@ -224,6 +246,49 @@ func parseRuntimeFlag(args []string) string {
 	return DefaultManagedRuntime
 }
 
+func cliProgress(tool, stage string, percent int, message string) {
+	if stage == "downloading" {
+		fmt.Printf("\r%-65s", message)
+		if percent >= 100 {
+			fmt.Println()
+		}
+	} else {
+		fmt.Println(message)
+	}
+}
+
+func pauseOnWindowsIfInteractive() {
+	if runtime.GOOS == "windows" && stdinIsTerminal() {
+		fmt.Print("\nPress Enter to close...")
+		_, _ = bufio.NewReader(os.Stdin).ReadBytes('\n')
+	}
+}
+
+func runInteractiveInstall(chromeID string, withDeps bool, rtName string) {
+	fmt.Printf("=== ytdlp-connector v%s Installer ===\n\n", ConnectorVersion)
+	fmt.Println("[1/2] Installing native connector & browser manifest...")
+	if err := Install(chromeID); err != nil {
+		fmt.Fprintf(os.Stderr, "\nInstall failed: %v\n", err)
+		pauseOnWindowsIfInteractive()
+		os.Exit(1)
+	}
+
+	if withDeps {
+		fmt.Println("\n[2/2] Checking & installing yt-dlp and JS runtime...")
+		actions, err := SetupDependencies(context.Background(), "", rtName, cliProgress)
+		for _, act := range actions {
+			fmt.Println("  ✓", act)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "\nDependency setup warning: %v\n", err)
+			fmt.Println("You can finish setup later from the extension popup or by running `ytdlp_connector setup`.")
+		}
+	}
+
+	fmt.Println("\n✓ All done! Please restart Firefox/Chrome if it was already open.")
+	pauseOnWindowsIfInteractive()
+}
+
 func main() {
 	cleanupOldBinary()
 	args := os.Args[1:]
@@ -232,40 +297,36 @@ func main() {
 		switch args[0] {
 		case "install", "--install":
 			chromeID := parseFlagValue(args[1:], "--chrome-id=")
-			if err := Install(chromeID); err != nil {
-				fmt.Fprintf(os.Stderr, "Install failed: %v\n", err)
-				os.Exit(1)
-			}
+			withDeps := false
 			for _, a := range args[1:] {
 				if a == "--with-deps" {
-					actions, err := SetupDependencies(context.Background(), "", parseRuntimeFlag(args[1:]))
-					for _, act := range actions {
-						fmt.Println(act)
-					}
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "Dependency setup failed: %v\n", err)
-						os.Exit(1)
-					}
+					withDeps = true
 				}
 			}
+			runInteractiveInstall(chromeID, withDeps, parseRuntimeFlag(args[1:]))
 			return
 
 		case "uninstall", "--uninstall":
 			if err := Uninstall(); err != nil {
 				fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
+				pauseOnWindowsIfInteractive()
 				os.Exit(1)
 			}
+			pauseOnWindowsIfInteractive()
 			return
 
 		case "setup", "--setup":
-			actions, err := SetupDependencies(context.Background(), "", parseRuntimeFlag(args[1:]))
+			fmt.Println("Checking & installing yt-dlp and JS runtime...")
+			actions, err := SetupDependencies(context.Background(), "", parseRuntimeFlag(args[1:]), cliProgress)
 			for _, act := range actions {
-				fmt.Println(act)
+				fmt.Println("  ✓", act)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
+				pauseOnWindowsIfInteractive()
 				os.Exit(1)
 			}
+			pauseOnWindowsIfInteractive()
 			return
 
 		case "doctor", "--doctor":
@@ -281,7 +342,7 @@ func main() {
 			return
 
 		case "self-update", "--self-update":
-			info, err := SelfUpdate(context.Background())
+			info, err := SelfUpdate(context.Background(), cliProgress)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Self-update failed: %v\n", err)
 				os.Exit(1)
@@ -305,6 +366,12 @@ func main() {
 
 	if isBrowserLaunch(args) {
 		runNativeHost()
+		return
+	}
+
+	// Double-clicked or run directly outside the installed directory: auto-install with dependencies!
+	if !isRunningFromInstalledDir() {
+		runInteractiveInstall("", true, DefaultManagedRuntime)
 		return
 	}
 

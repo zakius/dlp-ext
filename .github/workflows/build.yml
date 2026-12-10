@@ -82,10 +82,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Setup Node.js (for web-ext sign)
+        uses: actions/setup-node@v4
         with:
-          bun-version: latest
+          node-version: '22'
 
       - name: Download unsigned build artifacts
         uses: actions/download-artifact@v4
@@ -94,7 +94,7 @@ jobs:
           path: dist
 
       - name: Install web-ext
-        run: bun install --frozen-lockfile
+        run: npm install --no-save web-ext@8.7.1
 
       - name: Sign Firefox XPI via AMO (unlisted) and update release asset
         env:
@@ -108,7 +108,7 @@ jobs:
           fi
 
           mkdir -p dist/signed
-          bunx web-ext sign \
+          npx web-ext sign \
             --channel=unlisted \
             --approval-timeout=600000 \
             --source-dir extension \
