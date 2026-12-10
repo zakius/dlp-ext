@@ -1,0 +1,132 @@
+name: Poll AMO for Signed XPI
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  poll-amo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Check latest release XPI and fetch signed build from AMO if ready
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+          REPO: ${{ github.repository }}
+        run: |
+          node - <<'EOF'
+          const crypto = require('crypto');
+          const fs = require('fs');
+          const { execFileSync } = require('child_process');
+
+          const repo = process.env.REPO;
+          const apiKey = process.env.WEB_EXT_API_KEY;
+          const apiSecret = process.env.WEB_EXT_API_SECRET;
+          const addonId = 'ytdlp-downloader@example.com';
+
+          if (!apiKey || !apiSecret) {
+            console.log('AMO credentials not configured; skipping.');
+            process.exit(0);
+          }
+
+          function makeJwt() {
+            const iat = Math.floor(Date.now() / 1000);
+            const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+            const header = b64({ alg: 'HS256', typ: 'JWT' });
+            const payload = b64({ iss: apiKey, jti: crypto.randomUUID(), iat, exp: iat + 300 });
+            const sig = crypto.createHmac('sha256', apiSecret).update(`${header}.${payload}`).digest('base64url');
+            return `${header}.${payload}.${sig}`;
+          }
+
+          async function main() {
+            const relRaw = execFileSync('gh', ['release', 'view', '--repo', repo, '--json', 'tagName,assets'], { encoding: 'utf8' });
+            const rel = JSON.parse(relRaw);
+            const tag = rel.tagName;
+            const version = tag.replace(/^v/, '');
+            const xpiAsset = (rel.assets || []).find((a) => a.name.endsWith('.xpi'));
+
+            if (!xpiAsset) {
+              console.log(`Release ${tag} has no .xpi asset; skipping.`);
+              return;
+            }
+
+            // Download current release XPI and check if it is already AMO-signed (contains META-INF/mozilla.rsa)
+            const currentPath = `/tmp/${xpiAsset.name}`;
+            execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--pattern', xpiAsset.name, '--output', currentPath, '--clobber']);
+            const listing = execFileSync('unzip', ['-Z1', currentPath], { encoding: 'utf8' });
+            if (listing.split('\n').includes('META-INF/mozilla.rsa')) {
+              console.log(`Release ${tag} (${xpiAsset.name}) is already AMO-signed.`);
+              return;
+            }
+
+            console.log(`Release ${tag} (${xpiAsset.name}) is unsigned; polling AMO for v${version}...`);
+            const verUrl = `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(addonId)}/versions/${encodeURIComponent(version)}/`;
+            const resp = await fetch(verUrl, {
+              headers: { Accept: 'application/json', Authorization: `JWT ${makeJwt()}` },
+            });
+
+            if (resp.status === 404) {
+              console.log(`AMO does not have version ${version} yet.`);
+              return;
+            }
+            if (!resp.ok) {
+              console.error(`AMO API returned HTTP ${resp.status}: ${await resp.text()}`);
+              process.exit(1);
+            }
+
+            const data = await resp.json();
+            const file = data.file;
+            if (!file) {
+              console.log(`AMO version ${version} has no file object yet.`);
+              return;
+            }
+            console.log(`AMO status for v${version}: ${file.status}`);
+            if (file.status !== 'public' || !file.url) {
+              console.log('Not signed/approved yet; will retry on next poll.');
+              return;
+            }
+
+            console.log(`Downloading signed XPI from ${file.url}...`);
+            const dlResp = await fetch(file.url, {
+              headers: { Authorization: `JWT ${makeJwt()}` },
+            });
+            if (!dlResp.ok) {
+              console.error(`Failed to download signed XPI: HTTP ${dlResp.status}`);
+              process.exit(1);
+            }
+            const signedPath = `/tmp/signed-${xpiAsset.name}`;
+            fs.writeFileSync(signedPath, Buffer.from(await dlResp.arrayBuffer()));
+
+            const signedListing = execFileSync('unzip', ['-Z1', signedPath], { encoding: 'utf8' });
+            if (!signedListing.split('\n').includes('META-INF/mozilla.rsa')) {
+              console.error('Downloaded XPI is missing META-INF/mozilla.rsa; refusing to upload.');
+              process.exit(1);
+            }
+
+            const uploadPath = `/tmp/upload/${xpiAsset.name}`;
+            fs.mkdirSync('/tmp/upload', { recursive: true });
+            fs.copyFileSync(signedPath, uploadPath);
+
+            execFileSync('gh', ['release', 'upload', tag, uploadPath, '--repo', repo, '--clobber'], { stdio: 'inherit' });
+            console.log(`Successfully replaced ${xpiAsset.name} on release ${tag} with AMO-signed build!`);
+          }
+
+          main().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
