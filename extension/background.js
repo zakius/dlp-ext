@@ -170,7 +170,9 @@ function updateBadge(flashText = null, flashColor = null) {
         badgeClearTimer = null;
     }
 
-    const active = state.downloads.filter((d) => d.status === "starting" || d.status === "downloading");
+    const active = state.downloads.filter(
+        (d) => d.status === "starting" || d.status === "downloading" || d.status === "processing"
+    );
     if (active.length === 1) {
         const pct = Math.round(active[0].percent || 0);
         browser.action.setBadgeText({ text: pct > 0 ? `${pct}%` : "..." });
@@ -499,10 +501,10 @@ function handleNativeMessage(msg) {
         case "download_progress": {
             const d = findDownload(msg.id);
             if (d) {
-                d.status = "downloading";
+                d.status = msg.phase === "processing" ? "processing" : "downloading";
                 d.percent = typeof msg.percent === "number" ? msg.percent : d.percent;
-                d.speed = msg.speed || d.speed;
-                d.eta = msg.eta || d.eta;
+                d.speed = msg.phase === "processing" ? "" : (msg.speed || d.speed);
+                d.eta = msg.phase === "processing" ? "" : (msg.eta || d.eta);
                 if (msg.title) d.title = msg.title;
             }
             updateBadge();
@@ -647,7 +649,20 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const preset = presetOverride || settings.defaultPreset || "best";
     const useCookies = Boolean(options.useCookies);
+    const playlist = Boolean(options.playlist);
     const cookieStoreId = options.cookieStoreId || "";
+
+    // Duplicate click guard: avoid spawning two yt-dlp jobs for the same active URL/preset.
+    const dup = state.downloads.find(
+        (d) =>
+            (d.status === "starting" || d.status === "downloading" || d.status === "processing") &&
+            d.url === rawUrl &&
+            d.preset === preset &&
+            Boolean(d.playlist) === playlist
+    );
+    if (dup) {
+        return { ok: false, duplicate: true };
+    }
 
     let cookiesText = options.cookiesText || "";
     if (useCookies && !cookiesText) {
@@ -658,6 +673,7 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
         id,
         url: rawUrl,
         preset,
+        playlist,
         title: "",
         status: "starting",
         percent: 0,
@@ -690,6 +706,7 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
             id,
             url: rawUrl,
             preset,
+            playlist,
             ytdlpPath: settings.ytdlpPath,
             downloadDir: settings.downloadDir,
             ytdlpArgs: settings.ytdlpArgs,
@@ -757,6 +774,7 @@ async function handleRuntimeMessage(message) {
 
             case "download":
                 return startDownload(message.url, message.preset, {
+                    playlist: Boolean(message.playlist),
                     cookieStoreId: message.cookieStoreId || "",
                 });
 
@@ -764,6 +782,7 @@ async function handleRuntimeMessage(message) {
                 const prev = findDownload(message.id);
                 if (!prev) return { ok: false };
                 return startDownload(prev.url, prev.preset, {
+                    playlist: Boolean(prev.playlist),
                     cookieStoreId: prev.cookieStoreId || "",
                 });
             }
@@ -774,6 +793,7 @@ async function handleRuntimeMessage(message) {
                 state.downloads = state.downloads.filter((d) => d.id !== prev.id);
                 return startDownload(prev.url, prev.preset, {
                     useCookies: true,
+                    playlist: Boolean(prev.playlist),
                     cookieStoreId: prev.cookieStoreId || "",
                 });
             }

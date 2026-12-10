@@ -1,6 +1,8 @@
 {
   "extensionName": "Pobieracz yt-dlp",
   "downloadCurrentPage": "Pobierz bieżącą stronę",
+  "downloadPlaylist": "Pobierz całą playlistę",
+  "alreadyDownloading": "To wideo jest już pobierane.",
   "presetBest": "Najlepsza",
   "preset1080p": "1080p",
   "presetAudio": "Audio (MP3)",
@@ -8,6 +10,7 @@
   "emptyList": "Brak pobrań. Kliknij Pobierz lub kliknij prawym przyciskiem link do filmu.",
   "statusStarting": "Uruchamianie...",
   "statusDownloading": "Pobieranie",
+  "statusProcessing": "Łączenie / Przetwarzanie...",
   "statusComplete": "Zakończono",
   "statusAlreadyExists": "Już pobrano (plik już istnieje)",
   "statusCancelled": "Anulowano",

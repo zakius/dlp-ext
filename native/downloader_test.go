@@ -100,10 +100,16 @@ func TestBuildYtdlpArgs(t *testing.T) {
 		Ffmpeg:    ToolInfo{Found: true, Name: "ffmpeg", Path: "/usr/bin/ffmpeg"},
 		JSRuntime: ToolInfo{Found: true, Name: "deno", Path: "/home/u/.deno/bin/deno"},
 	}
-	args := buildYtdlpArgs("1080p", "/tmp/dl", nil, tools, "", "https://youtu.be/abc")
+	args := buildYtdlpArgs("1080p", "/tmp/dl", nil, tools, "", false, "https://youtu.be/abc")
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--js-runtimes deno:/home/u/.deno/bin/deno") {
 		t.Errorf("expected --js-runtimes deno, got: %s", joined)
+	}
+	if !strings.Contains(joined, "--no-playlist") {
+		t.Errorf("expected --no-playlist by default, got: %s", joined)
+	}
+	if !strings.Contains(joined, "--trim-filenames 180") {
+		t.Errorf("expected --trim-filenames 180, got: %s", joined)
 	}
 	if !strings.Contains(joined, "-P /tmp/dl") {
 		t.Errorf("expected -P /tmp/dl, got: %s", joined)
@@ -112,8 +118,8 @@ func TestBuildYtdlpArgs(t *testing.T) {
 		t.Errorf("expected trailing -- <url>, got: %v", args[len(args)-2:])
 	}
 
-	// Respect user's explicit --js-runtimes and -o
-	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs", "-o", "%(id)s.%(ext)s"}, tools, "/tmp/c.txt", "https://youtu.be/abc")
+	// Respect user's explicit --js-runtimes and -o, and allow playlist=true
+	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs", "-o", "%(id)s.%(ext)s"}, tools, "/tmp/c.txt", true, "https://youtu.be/abc?list=PL123")
 	if strings.Contains(strings.Join(args2, " "), "deno:") {
 		t.Errorf("should not override user --js-runtimes, got: %v", args2)
 	}
@@ -122,6 +128,9 @@ func TestBuildYtdlpArgs(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(args2, " "), "--cookies /tmp/c.txt") {
 		t.Errorf("expected --cookies /tmp/c.txt, got: %v", args2)
+	}
+	if !strings.Contains(strings.Join(args2, " "), "--yes-playlist") {
+		t.Errorf("expected --yes-playlist when playlist=true, got: %v", args2)
 	}
 }
 

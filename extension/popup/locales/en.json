@@ -1,6 +1,8 @@
 {
   "extensionName": "yt-dlp Downloader",
   "downloadCurrentPage": "Download current page",
+  "downloadPlaylist": "Download entire playlist",
+  "alreadyDownloading": "This video is already downloading.",
   "presetBest": "Best",
   "preset1080p": "1080p",
   "presetAudio": "Audio (MP3)",
@@ -8,6 +10,7 @@
   "emptyList": "No downloads yet. Click Download or right-click any video link.",
   "statusStarting": "Starting...",
   "statusDownloading": "Downloading",
+  "statusProcessing": "Merging / Converting...",
   "statusComplete": "Completed",
   "statusAlreadyExists": "Already downloaded (file exists)",
   "statusCancelled": "Cancelled",

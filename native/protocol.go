@@ -25,6 +25,7 @@ type IncomingMessage struct {
 	DownloadDir string `json:"downloadDir,omitempty"`
 	YtdlpArgs   string `json:"ytdlpArgs,omitempty"`
 	Cookies     string `json:"cookies,omitempty"`
+	Playlist    bool   `json:"playlist,omitempty"`
 	Path        string `json:"path,omitempty"`
 	Runtime     string `json:"runtime,omitempty"`
 	Force       bool   `json:"force,omitempty"`

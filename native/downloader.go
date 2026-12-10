@@ -305,6 +305,16 @@ func writeTempCookieFile(content string) (string, error) {
 	return name, nil
 }
 
+func isPostProcessingLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	for _, prefix := range []string{"[Merger]", "[ExtractAudio]", "[Fixup", "[VideoConvertor]", "[Metadata]", "[EmbedThumbnail]"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseAlreadyDownloaded detects yt-dlp's "[download] <path> has already been downloaded"
 // (and "... has already been downloaded and merged") lines.
 func ParseAlreadyDownloaded(line string) (string, bool) {
@@ -406,7 +416,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	}
 
 	tools := DetectToolsFast(resolvedYtdlp)
-	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, cookieFile, req.URL)
+	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, cookieFile, req.Playlist, req.URL)
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	job := &DownloadJob{
@@ -435,7 +445,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, cookieFile)
 }
 
-func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, cookieFile, rawURL string) []string {
+func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, cookieFile string, playlist bool, rawURL string) []string {
 	args := []string{
 		"--no-quiet",
 		"--no-simulate",
@@ -450,6 +460,16 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 
 	if !hasAnyFlag(customArgs, "-o", "--output") {
 		args = append(args, "-o", defaultOutputTemplate)
+	}
+	if !hasAnyFlag(customArgs, "--trim-filenames") {
+		args = append(args, "--trim-filenames", "180")
+	}
+	if !hasAnyFlag(customArgs, "--no-playlist", "--yes-playlist") {
+		if playlist {
+			args = append(args, "--yes-playlist")
+		} else {
+			args = append(args, "--no-playlist")
+		}
 	}
 
 	switch preset {
@@ -594,6 +614,14 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 				if existingPath != "" {
 					finalPath = existingPath
 				}
+			} else if isPostProcessingLine(line) {
+				_ = m.proto.Send(map[string]any{
+					"type":    "download_progress",
+					"id":      job.ID,
+					"percent": 100,
+					"phase":   "processing",
+					"title":   lastTitle,
+				})
 			}
 		}
 	}()

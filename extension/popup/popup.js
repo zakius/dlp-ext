@@ -7,8 +7,10 @@ import { loadTranslations, t } from './i18n.js';
 const RELEASES_BASE_URL = 'https://github.com/zakius/dlp-ext/releases/latest/download';
 
 const bannerEl = document.getElementById('banner');
+const versionTagEl = document.getElementById('version-tag');
 const presetsEl = document.getElementById('presets');
 const downloadBtn = document.getElementById('download-btn');
+const playlistBtn = document.getElementById('playlist-btn');
 const downloadsListEl = document.getElementById('downloads-list');
 const updateToastEl = document.getElementById('update-toast');
 const clearBtn = document.getElementById('clear-btn');
@@ -331,6 +333,8 @@ function renderDownloads(downloads) {
         } else if (item.status === 'downloading') {
             const pct = Math.round(item.percent || 0);
             left.textContent = `${t('statusDownloading')} ${pct}%`;
+        } else if (item.status === 'processing') {
+            left.textContent = t('statusProcessing');
         } else if (item.status === 'complete') {
             if (item.alreadyExists) {
                 left.textContent = t('statusAlreadyExists');
@@ -380,7 +384,7 @@ function renderDownloads(downloads) {
         const actions = document.createElement('div');
         actions.className = 'dl-actions';
 
-        if (item.status === 'starting' || item.status === 'downloading') {
+        if (item.status === 'starting' || item.status === 'downloading' || item.status === 'processing') {
             actions.appendChild(
                 createButton(t('cancel'), 'mini-btn danger', () => {
                     browser.runtime.sendMessage({ type: 'cancel', id: item.id });
@@ -448,7 +452,19 @@ function formatUpdateToast(updateStatus) {
     return updateStatus.message;
 }
 
+function renderVersionTag(state) {
+    const extVer = browser.runtime.getManifest?.()?.version || '';
+    const connVer = state.connectorInfo?.version || '';
+    if (!extVer) return;
+    if (connVer && connVer !== extVer) {
+        versionTagEl.textContent = `v${extVer} / ${connVer}`;
+    } else {
+        versionTagEl.textContent = `v${extVer}`;
+    }
+}
+
 function renderState(state) {
+    renderVersionTag(state);
     renderBanner(state);
     renderDownloads(state.downloads);
     if (state.downloads) {
@@ -477,7 +493,7 @@ presetsEl.addEventListener('click', (e) => {
     setActivePreset(btn.dataset.preset);
 });
 
-downloadBtn.addEventListener('click', async () => {
+async function triggerDownload(playlist = false) {
     if (!currentTabUrl) {
         showToast(t('unsupportedPage'));
         return;
@@ -486,12 +502,18 @@ downloadBtn.addEventListener('click', async () => {
         type: 'download',
         url: currentTabUrl,
         preset: selectedPreset,
+        playlist,
         cookieStoreId: currentTabCookieStoreId,
     });
-    if (res && !res.ok && res.error) {
+    if (res?.duplicate) {
+        showToast(t('alreadyDownloading'));
+    } else if (res && !res.ok && res.error) {
         showToast(res.error);
     }
-});
+}
+
+downloadBtn.addEventListener('click', () => triggerDownload(false));
+playlistBtn.addEventListener('click', () => triggerDownload(true));
 
 clearBtn.addEventListener('click', () => {
     browser.runtime.sendMessage({ type: 'clear-history' });
@@ -529,6 +551,15 @@ browser.runtime.onMessage.addListener((message) => {
     }
 });
 
+function looksLikePlaylistUrl(rawUrl) {
+    try {
+        const u = new URL(rawUrl);
+        return u.searchParams.has('list') || u.pathname.includes('/playlist');
+    } catch {
+        return false;
+    }
+}
+
 async function init() {
     await loadTranslations();
     translationsReady = true;
@@ -546,13 +577,16 @@ async function init() {
         if (url.startsWith('http://') || url.startsWith('https://')) {
             currentTabUrl = url;
             downloadBtn.disabled = false;
+            playlistBtn.hidden = !looksLikePlaylistUrl(url);
         } else {
             currentTabUrl = '';
             downloadBtn.disabled = true;
+            playlistBtn.hidden = true;
             downloadBtn.title = t('unsupportedPage');
         }
     } catch {
         downloadBtn.disabled = true;
+        playlistBtn.hidden = true;
     }
 
     const res = await browser.runtime.sendMessage({ type: 'get-state' });

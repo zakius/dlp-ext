@@ -296,21 +296,35 @@ func OpenFolder(targetPath string) error {
 	} else {
 		p = expandTilde(p)
 	}
-	if info, err := os.Stat(p); err == nil && !info.IsDir() {
-		p = filepath.Dir(p)
-	}
-	if _, err := os.Stat(p); err != nil {
+
+	isFile := false
+	if info, err := os.Stat(p); err == nil {
+		isFile = !info.IsDir()
+	} else {
 		p = defaultDownloadDir()
 	}
 
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("explorer", p)
+		if isFile {
+			// Highlight the exact downloaded file in Explorer.
+			cmd = exec.Command("explorer", "/select,"+filepath.Clean(p))
+		} else {
+			cmd = exec.Command("explorer", filepath.Clean(p))
+		}
 	case "darwin":
-		cmd = exec.Command("open", p)
+		if isFile {
+			cmd = exec.Command("open", "-R", p)
+		} else {
+			cmd = exec.Command("open", p)
+		}
 	default:
-		cmd = exec.Command("xdg-open", p)
+		dir := p
+		if isFile {
+			dir = filepath.Dir(p)
+		}
+		cmd = exec.Command("xdg-open", dir)
 	}
 	return cmd.Start()
 }

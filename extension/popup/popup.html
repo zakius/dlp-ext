@@ -10,7 +10,10 @@
 <body>
     <div class="container">
         <header class="header">
-            <h1 data-i18n="extensionName"></h1>
+            <div class="header-title">
+                <h1 data-i18n="extensionName"></h1>
+                <span id="version-tag" class="version-tag"></span>
+            </div>
             <button id="options-btn" class="icon-btn" data-i18n="settings"></button>
         </header>
 
@@ -24,6 +27,7 @@
         </div>
 
         <button id="download-btn" class="primary-btn" data-i18n="downloadCurrentPage"></button>
+        <button id="playlist-btn" class="secondary-btn" data-i18n="downloadPlaylist" hidden></button>
 
         <div id="update-toast" class="toast" hidden></div>
 

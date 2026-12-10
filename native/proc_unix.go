@@ -5,6 +5,7 @@ package main
 import (
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 func configureChildCmd(cmd *exec.Cmd) {
@@ -18,9 +19,13 @@ func killProcessTree(cmd *exec.Cmd) {
 		return
 	}
 	pid := cmd.Process.Pid
-	// Kill entire process group (yt-dlp + ffmpeg + deno).
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	_ = cmd.Process.Kill()
+	// Give yt-dlp a brief chance to clean up .part files on SIGTERM before SIGKILL.
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	go func() {
+		time.Sleep(800 * time.Millisecond)
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = cmd.Process.Kill()
+	}()
 }
 
 func decodeOSBytes(b []byte) string {

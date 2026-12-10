@@ -58,10 +58,21 @@ body {
     justify-content: space-between;
 }
 
+.header-title {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
 .header h1 {
     margin: 0;
     font-size: 15px;
     font-weight: 600;
+}
+
+.version-tag {
+    font-size: 11px;
+    color: var(--muted);
 }
 
 .icon-btn {
@@ -177,6 +188,22 @@ body {
 .primary-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+}
+
+.secondary-btn {
+    width: 100%;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.secondary-btn:hover {
+    border-color: var(--accent);
 }
 
 .toast {
