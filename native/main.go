@@ -24,9 +24,17 @@ func stdinIsTerminal() bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
+func stdinIsPipe() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeNamedPipe != 0
+}
+
 func isBrowserLaunch(args []string) bool {
 	// Firefox passes the manifest JSON path and extension ID;
-	// Chromium passes "chrome-extension://<id>/". Both connect stdin to a pipe.
+	// Chromium passes "chrome-extension://<id>/".
 	for _, a := range args {
 		if a == extensionID ||
 			strings.HasPrefix(a, "chrome-extension://") ||
@@ -34,7 +42,10 @@ func isBrowserLaunch(args []string) bool {
 			return true
 		}
 	}
-	return !stdinIsTerminal()
+	// Only infer browser launch from stdin when stdin is an actual pipe AND
+	// we are running from the installed host directory (so double-clicking
+	// in a file manager where stdin is /dev/null runs the GUI installer).
+	return stdinIsPipe() && isRunningFromInstalledDir()
 }
 
 func printUsage() {
@@ -264,28 +275,97 @@ func pauseOnWindowsIfInteractive() {
 	}
 }
 
-func runInteractiveInstall(chromeID string, withDeps bool, rtName string) {
+func runInteractiveInstall(chromeID string, withDeps bool, rtName string, useGUI bool) {
+	pl := isPolishLocale()
+	title := "yt-dlp Downloader"
+	if pl {
+		title = "Pobieracz yt-dlp"
+	}
+
+	var guiProg *guiProgressSession
+	if useGUI {
+		initMsg := "Installing native connector..."
+		if pl {
+			initMsg = "Instalowanie konektora natywnego..."
+		}
+		guiProg = startGUIProgress(title, initMsg)
+	}
+
+	reportProgress := func(tool, stage string, percent int, message string) {
+		cliProgress(tool, stage, percent, message)
+		if guiProg != nil {
+			guiProg.Update(percent, message)
+		}
+	}
+
 	fmt.Printf("=== ytdlp-connector v%s Installer ===\n\n", ConnectorVersion)
 	fmt.Println("[1/2] Installing native connector & browser manifest...")
+	if guiProg != nil {
+		step1 := "Installing native connector..."
+		if pl {
+			step1 = "Instalowanie konektora i manifestu przeglądarki..."
+		}
+		guiProg.Update(10, step1)
+	}
+
 	if err := Install(chromeID); err != nil {
+		guiProg.Close()
 		fmt.Fprintf(os.Stderr, "\nInstall failed: %v\n", err)
+		if useGUI {
+			errMsg := fmt.Sprintf("Installation failed:\n%v", err)
+			if pl {
+				errMsg = fmt.Sprintf("Instalacja nie powiodła się:\n%v", err)
+			}
+			showGUIDialog(title, errMsg, true)
+		}
 		pauseOnWindowsIfInteractive()
 		os.Exit(1)
 	}
 
+	var summaryLines []string
+	var depWarn error
 	if withDeps {
 		fmt.Println("\n[2/2] Checking & installing yt-dlp and JS runtime...")
-		actions, err := SetupDependencies(context.Background(), "", rtName, cliProgress)
+		if guiProg != nil {
+			step2 := "Checking & installing yt-dlp and Deno..."
+			if pl {
+				step2 = "Sprawdzanie i instalowanie yt-dlp oraz Deno..."
+			}
+			guiProg.Update(25, step2)
+		}
+		actions, err := SetupDependencies(context.Background(), "", rtName, reportProgress)
 		for _, act := range actions {
 			fmt.Println("  ✓", act)
+			summaryLines = append(summaryLines, "• "+act)
 		}
 		if err != nil {
+			depWarn = err
 			fmt.Fprintf(os.Stderr, "\nDependency setup warning: %v\n", err)
 			fmt.Println("You can finish setup later from the extension popup or by running `ytdlp_connector setup`.")
 		}
 	}
 
+	guiProg.Close()
 	fmt.Println("\n✓ All done! Please restart Firefox/Chrome if it was already open.")
+
+	if useGUI {
+		var msg string
+		if pl {
+			msg = fmt.Sprintf("Instalacja zakończona pomyślnie (v%s)!\n\nZrestartuj przeglądarkę (Firefox / Chrome), jeśli była otwarta.", ConnectorVersion)
+			if depWarn != nil {
+				msg += fmt.Sprintf("\n\nUwaga: nie udało się pobrać wszystkich narzędzi (%v). Możesz dokończyć to z poziomu wtyczki.", depWarn)
+			}
+		} else {
+			msg = fmt.Sprintf("Installation completed successfully (v%s)!\n\nPlease restart your browser (Firefox / Chrome) if it was already open.", ConnectorVersion)
+			if depWarn != nil {
+				msg += fmt.Sprintf("\n\nNote: some dependencies could not be downloaded (%v). You can finish setup from the extension popup.", depWarn)
+			}
+		}
+		if len(summaryLines) > 0 {
+			msg += "\n\n" + strings.Join(summaryLines, "\n")
+		}
+		showGUIDialog(title, msg, false)
+	}
 	pauseOnWindowsIfInteractive()
 }
 
@@ -303,7 +383,7 @@ func main() {
 					withDeps = true
 				}
 			}
-			runInteractiveInstall(chromeID, withDeps, parseRuntimeFlag(args[1:]))
+			runInteractiveInstall(chromeID, withDeps, parseRuntimeFlag(args[1:]), !stdinIsTerminal())
 			return
 
 		case "uninstall", "--uninstall":
@@ -369,9 +449,9 @@ func main() {
 		return
 	}
 
-	// Double-clicked or run directly outside the installed directory: auto-install with dependencies!
+	// Double-clicked or run directly outside the installed directory: auto-install with dependencies + GUI feedback!
 	if !isRunningFromInstalledDir() {
-		runInteractiveInstall("", true, DefaultManagedRuntime)
+		runInteractiveInstall("", true, DefaultManagedRuntime, true)
 		return
 	}
 
