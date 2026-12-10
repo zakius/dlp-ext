@@ -54,6 +54,8 @@
   "downloadDirLabel": "Folder pobierania",
   "downloadDirDesc": "Miejsce zapisu plików. Pozostaw puste, aby użyć domyślnego folderu Pobrane.",
   "defaultPresetLabel": "Domyślny profil jakości",
+  "uiLanguageLabel": "Język interfejsu",
+  "uiLanguageAuto": "Automatyczny (język przeglądarki)",
   "ytdlpArgsLabel": "Dodatkowe argumenty yt-dlp",
   "ytdlpArgsDesc": "Opcjonalne flagi przekazywane do yt-dlp (np. --cookies-from-browser firefox). Używane bezpośrednio w profilu Własne.",
   "notificationsLabel": "Pokazuj powiadomienia systemowe po zakończeniu lub błędzie",

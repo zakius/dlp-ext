@@ -54,6 +54,8 @@
   "downloadDirLabel": "Download folder",
   "downloadDirDesc": "Where videos are saved. Leave blank to use your default Downloads folder.",
   "defaultPresetLabel": "Default quality preset",
+  "uiLanguageLabel": "Interface language",
+  "uiLanguageAuto": "Auto (browser language)",
   "ytdlpArgsLabel": "Extra yt-dlp arguments",
   "ytdlpArgsDesc": "Optional extra flags appended to yt-dlp (e.g. --cookies-from-browser firefox). Used directly for the Custom preset.",
   "notificationsLabel": "Show desktop notifications when downloads finish or fail",

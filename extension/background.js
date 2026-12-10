@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS = {
     chromiumExtDir: "",
     defaultPreset: "best",
     ytdlpArgs: "",
+    uiLanguage: "auto", // "auto" | "pl" | "en"
     notificationsEnabled: true,
     autoUpdateYtdlp: true,
 };
@@ -41,8 +42,25 @@ const BG_I18N = {
     },
 };
 
+let cachedUiLanguage = "auto";
+
+function resolveLanguage(pref = cachedUiLanguage) {
+    if (pref === "pl" || pref === "en") return pref;
+    const candidates = [
+        browser.i18n?.getUILanguage?.(),
+        typeof navigator !== "undefined" ? navigator.language : "",
+        ...(typeof navigator !== "undefined" && Array.isArray(navigator.languages) ? navigator.languages : []),
+    ].filter(Boolean);
+    for (const c of candidates) {
+        const lower = String(c).toLowerCase();
+        if (lower.startsWith("pl")) return "pl";
+        if (lower.startsWith("en")) return "en";
+    }
+    return "en";
+}
+
 function bgT(key, vars = null) {
-    const lang = (browser.i18n?.getUILanguage?.() || "en").toLowerCase().startsWith("pl") ? "pl" : "en";
+    const lang = resolveLanguage();
     let str = BG_I18N[lang][key] || BG_I18N.en[key] || key;
     if (vars) {
         for (const [k, v] of Object.entries(vars)) {
@@ -129,7 +147,9 @@ async function persistSessionState() {
 
 async function getSettings() {
     const stored = await browser.storage.local.get(DEFAULT_SETTINGS);
-    return { ...DEFAULT_SETTINGS, ...stored };
+    const merged = { ...DEFAULT_SETTINGS, ...stored };
+    cachedUiLanguage = merged.uiLanguage || "auto";
+    return merged;
 }
 
 function broadcastState() {
@@ -431,17 +451,20 @@ function handleNativeMessage(msg) {
             if (d) {
                 d.status = "complete";
                 d.alreadyExists = Boolean(msg.alreadyExists);
+                d.completedAt = Date.now();
                 d.percent = 100;
                 d.speed = "";
                 d.eta = "";
                 if (msg.title) d.title = msg.title;
                 if (msg.filepath) d.filepath = msg.filepath;
-                maybeNotify(
-                    bgT(d.alreadyExists ? "notifAlreadyExists" : "notifComplete"),
-                    d.title || d.url
-                );
+                getSettings().then(() => {
+                    maybeNotify(
+                        bgT(d.alreadyExists ? "notifAlreadyExists" : "notifComplete"),
+                        d.title || d.url
+                    );
+                });
             }
-            updateBadge("✓", "#16a34a");
+            updateBadge("✓", d?.alreadyExists ? "#d97706" : "#16a34a");
             persistSessionState();
             broadcastState();
             break;
@@ -743,4 +766,14 @@ browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
 });
 
-loadSessionState().then(() => updateBadge());
+browser.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.uiLanguage) {
+        cachedUiLanguage = changes.uiLanguage.newValue || "auto";
+        setupContextMenus();
+    }
+});
+
+getSettings().then(() => {
+    setupContextMenus();
+    return loadSessionState();
+}).then(() => updateBadge());

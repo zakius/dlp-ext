@@ -8,6 +8,7 @@ const ytdlpPathInput = document.getElementById('ytdlp-path');
 const downloadDirInput = document.getElementById('download-dir');
 const chromiumExtDirGroup = document.getElementById('chromium-ext-dir-group');
 const chromiumExtDirInput = document.getElementById('chromium-ext-dir');
+const uiLanguageSelect = document.getElementById('ui-language');
 const defaultPresetSelect = document.getElementById('default-preset');
 const ytdlpArgsInput = document.getElementById('ytdlp-args');
 const notificationsCheckbox = document.getElementById('notifications-enabled');
@@ -22,6 +23,7 @@ const DEFAULTS = {
     ytdlpPath: 'yt-dlp',
     downloadDir: '',
     chromiumExtDir: '',
+    uiLanguage: 'auto',
     defaultPreset: 'best',
     ytdlpArgs: '',
     notificationsEnabled: true,
@@ -44,6 +46,7 @@ async function loadOptions() {
     ytdlpPathInput.value = result.ytdlpPath;
     downloadDirInput.value = result.downloadDir;
     chromiumExtDirInput.value = result.chromiumExtDir || '';
+    uiLanguageSelect.value = result.uiLanguage || 'auto';
     defaultPresetSelect.value = result.defaultPreset;
     ytdlpArgsInput.value = result.ytdlpArgs;
     notificationsCheckbox.checked = Boolean(result.notificationsEnabled);
@@ -56,11 +59,13 @@ async function saveOptions(e) {
         ytdlpPath: ytdlpPathInput.value.trim() || 'yt-dlp',
         downloadDir: downloadDirInput.value.trim(),
         chromiumExtDir: chromiumExtDirInput.value.trim(),
+        uiLanguage: uiLanguageSelect.value || 'auto',
         defaultPreset: defaultPresetSelect.value || 'best',
         ytdlpArgs: ytdlpArgsInput.value.trim(),
         notificationsEnabled: notificationsCheckbox.checked,
         autoUpdateYtdlp: autoUpdateCheckbox.checked,
     });
+    await loadTranslations();
     showStatus(t('optionsSaved'));
 }
 

@@ -21,6 +21,7 @@ let currentTabUrl = '';
 let toastTimer = null;
 let platformInfo = { os: 'linux', arch: 'x86-64' };
 let currentSettings = {};
+const shownExistsToasts = new Set();
 
 function getConnectorDownloadInfo() {
     const os = platformInfo?.os || 'linux';
@@ -293,7 +294,12 @@ function renderDownloads(downloads) {
             const pct = Math.round(item.percent || 0);
             left.textContent = `${t('statusDownloading')} ${pct}%`;
         } else if (item.status === 'complete') {
-            left.textContent = item.alreadyExists ? t('statusAlreadyExists') : t('statusComplete');
+            if (item.alreadyExists) {
+                left.textContent = t('statusAlreadyExists');
+                left.className = 'dl-status-exists';
+            } else {
+                left.textContent = t('statusComplete');
+            }
         } else if (item.status === 'cancelled') {
             left.textContent = t('statusCancelled');
         } else {
@@ -315,7 +321,9 @@ function renderDownloads(downloads) {
         track.className = 'progress-track';
         const fill = document.createElement('div');
         fill.className = 'progress-fill';
-        if (item.status === 'complete') fill.classList.add('complete');
+        if (item.status === 'complete') {
+            fill.classList.add(item.alreadyExists ? 'exists' : 'complete');
+        }
         if (item.status === 'error') fill.classList.add('error');
         fill.style.width = `${Math.max(0, Math.min(100, item.percent || 0))}%`;
         track.appendChild(fill);
@@ -376,6 +384,21 @@ function formatUpdateToast(updateStatus) {
 function renderState(state) {
     renderBanner(state);
     renderDownloads(state.downloads);
+    if (state.downloads) {
+        for (const d of state.downloads) {
+            if (
+                d.status === 'complete' &&
+                d.alreadyExists &&
+                d.completedAt &&
+                Date.now() - d.completedAt < 8000 &&
+                !shownExistsToasts.has(d.id)
+            ) {
+                shownExistsToasts.add(d.id);
+                showToast(`${t('statusAlreadyExists')}: ${d.title || d.url}`);
+                break;
+            }
+        }
+    }
     if (state.updateStatus && Date.now() - state.updateStatus.at < 8000) {
         showToast(formatUpdateToast(state.updateStatus));
     }

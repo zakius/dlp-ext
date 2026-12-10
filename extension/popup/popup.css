@@ -243,6 +243,15 @@ body {
     background: var(--success);
 }
 
+.progress-fill.exists {
+    background: #d97706;
+}
+
+.dl-status-exists {
+    color: #d97706;
+    font-weight: 600;
+}
+
 .progress-fill.error {
     background: var(--danger);
 }

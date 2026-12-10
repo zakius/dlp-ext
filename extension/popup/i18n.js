@@ -4,17 +4,32 @@ if (typeof globalThis.browser === 'undefined') {
 
 let messages = {};
 
-function detectLanguage() {
-    const uiLang = (
-        (typeof browser !== 'undefined' && browser.i18n?.getUILanguage?.()) ||
-        navigator.language ||
-        'en'
-    ).toLowerCase();
-    return uiLang.startsWith('pl') ? 'pl' : 'en';
+async function detectLanguage() {
+    try {
+        const stored = await browser.storage.local.get({ uiLanguage: 'auto' });
+        if (stored.uiLanguage === 'pl' || stored.uiLanguage === 'en') {
+            return stored.uiLanguage;
+        }
+    } catch {
+        // ignore
+    }
+
+    const candidates = [
+        typeof browser !== 'undefined' ? browser.i18n?.getUILanguage?.() : '',
+        navigator.language,
+        ...(Array.isArray(navigator.languages) ? navigator.languages : []),
+    ].filter(Boolean);
+
+    for (const c of candidates) {
+        const lower = String(c).toLowerCase();
+        if (lower.startsWith('pl')) return 'pl';
+        if (lower.startsWith('en')) return 'en';
+    }
+    return 'en';
 }
 
 async function loadTranslations() {
-    const lang = detectLanguage();
+    const lang = await detectLanguage();
     const localeUrl = browser.runtime.getURL(`popup/locales/${lang}.json`);
     const response = await fetch(localeUrl);
     messages = await response.json();
