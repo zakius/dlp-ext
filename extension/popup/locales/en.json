@@ -9,6 +9,7 @@
   "statusStarting": "Starting...",
   "statusDownloading": "Downloading",
   "statusComplete": "Completed",
+  "statusAlreadyExists": "Already downloaded (file exists)",
   "statusCancelled": "Cancelled",
   "statusError": "Error",
   "cancel": "Cancel",

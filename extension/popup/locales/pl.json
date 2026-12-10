@@ -9,6 +9,7 @@
   "statusStarting": "Uruchamianie...",
   "statusDownloading": "Pobieranie",
   "statusComplete": "Zakończono",
+  "statusAlreadyExists": "Już pobrano (plik już istnieje)",
   "statusCancelled": "Anulowano",
   "statusError": "Błąd",
   "cancel": "Anuluj",

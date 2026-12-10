@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	progressPrefix = "YTDLP_PROG|"
-	filePrefix     = "YTDLP_FILE|"
-	maxStderrBytes = 32 << 10 // 32 KiB tail cap
+	progressPrefix         = "YTDLP_PROG|"
+	filePrefix             = "YTDLP_FILE|"
+	titlePrefix            = "YTDLP_TITLE|"
+	defaultOutputTemplate  = "%(title)s%(uploader_id,channel,uploader& - {}|)s - %(id)s.%(ext)s"
+	maxStderrBytes         = 32 << 10 // 32 KiB tail cap
 )
 
 // ParseArgs splits a command-line argument string respecting single/double
@@ -228,6 +230,27 @@ func hasFlag(args []string, flag string) bool {
 	return false
 }
 
+func hasAnyFlag(args []string, flags ...string) bool {
+	for _, f := range flags {
+		if hasFlag(args, f) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseAlreadyDownloaded detects yt-dlp's "[download] <path> has already been downloaded" line.
+func ParseAlreadyDownloaded(line string) (string, bool) {
+	const prefix = "[download] "
+	const suffix = " has already been downloaded"
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, prefix) && strings.HasSuffix(trimmed, suffix) {
+		p := strings.TrimSpace(trimmed[len(prefix) : len(trimmed)-len(suffix)])
+		return p, true
+	}
+	return "", false
+}
+
 func (m *DownloadManager) ActiveIDs() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -329,8 +352,13 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 		"--progress",
 		"--no-colors",
 		"--progress-template", "download:" + progressPrefix + "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.title)s",
+		"--print", "pre_process:" + titlePrefix + "%(title)s",
 		"--print", "after_move:" + filePrefix + "%(filepath)s",
 		"-P", downloadDir,
+	}
+
+	if !hasAnyFlag(customArgs, "-o", "--output") {
+		args = append(args, "-o", defaultOutputTemplate)
 	}
 
 	switch preset {
@@ -415,10 +443,11 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 	}
 
 	var (
-		wg        sync.WaitGroup
-		lastTitle string
-		finalPath string
-		stderrBuf = &tailBuffer{max: maxStderrBytes}
+		wg            sync.WaitGroup
+		lastTitle     string
+		finalPath     string
+		alreadyExists bool
+		stderrBuf     = &tailBuffer{max: maxStderrBytes}
 	)
 
 	wg.Add(2)
@@ -444,8 +473,17 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 					"eta":     prog.ETA,
 					"title":   lastTitle,
 				})
+			} else if strings.HasPrefix(line, titlePrefix) {
+				if t := strings.TrimSpace(line[len(titlePrefix):]); t != "" && t != "NA" {
+					lastTitle = t
+				}
 			} else if strings.HasPrefix(line, filePrefix) {
 				finalPath = strings.TrimSpace(line[len(filePrefix):])
+			} else if existingPath, ok := ParseAlreadyDownloaded(line); ok {
+				alreadyExists = true
+				if existingPath != "" {
+					finalPath = existingPath
+				}
 			}
 		}
 	}()
@@ -485,12 +523,13 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 		return
 	}
 
-	LogInfo("Download %s completed: %s", job.ID, finalPath)
+	LogInfo("Download %s completed (alreadyExists=%v): %s", job.ID, alreadyExists, finalPath)
 	_ = m.proto.Send(map[string]any{
-		"type":     "download_complete",
-		"id":       job.ID,
-		"title":    lastTitle,
-		"filepath": finalPath,
+		"type":          "download_complete",
+		"id":            job.ID,
+		"title":         lastTitle,
+		"filepath":      finalPath,
+		"alreadyExists": alreadyExists,
 	})
 }
 

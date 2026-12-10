@@ -111,9 +111,24 @@ func TestBuildYtdlpArgs(t *testing.T) {
 		t.Errorf("expected trailing -- <url>, got: %v", args[len(args)-2:])
 	}
 
-	// Respect user's explicit --js-runtimes
-	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs"}, tools, "https://youtu.be/abc")
+	// Respect user's explicit --js-runtimes and -o
+	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs", "-o", "%(id)s.%(ext)s"}, tools, "https://youtu.be/abc")
 	if strings.Contains(strings.Join(args2, " "), "deno:") {
 		t.Errorf("should not override user --js-runtimes, got: %v", args2)
+	}
+	if strings.Contains(strings.Join(args2, " "), defaultOutputTemplate) {
+		t.Errorf("should not override user -o template, got: %v", args2)
+	}
+}
+
+func TestParseAlreadyDownloaded(t *testing.T) {
+	line := `[download] /home/user/Downloads/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4 has already been downloaded`
+	p, ok := ParseAlreadyDownloaded(line)
+	if !ok {
+		t.Fatal("expected already-downloaded line to match")
+	}
+	want := `/home/user/Downloads/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4`
+	if p != want {
+		t.Fatalf("got %q, want %q", p, want)
 	}
 }

@@ -20,6 +20,7 @@ const BG_I18N = {
         menuDownloadLink: "Download link with yt-dlp",
         menuDownloadPage: "Download page with yt-dlp",
         notifComplete: "Download complete",
+        notifAlreadyExists: "File already exists",
         notifFailed: "Download failed",
         notifConnectorUpdate: "Connector update available",
         notifConnectorUpdateBody: "A newer ytdlp-connector (v{version}) is available. Open the extension popup to update.",
@@ -30,6 +31,7 @@ const BG_I18N = {
         menuDownloadLink: "Pobierz link przez yt-dlp",
         menuDownloadPage: "Pobierz stronę przez yt-dlp",
         notifComplete: "Pobieranie zakończone",
+        notifAlreadyExists: "Plik już istnieje",
         notifFailed: "Błąd pobierania",
         notifConnectorUpdate: "Dostępna aktualizacja konektora",
         notifConnectorUpdateBody: "Dostępna jest nowa wersja konektora (v{version}). Otwórz wtyczkę, aby zaktualizować.",
@@ -391,12 +393,16 @@ function handleNativeMessage(msg) {
             const d = findDownload(msg.id);
             if (d) {
                 d.status = "complete";
+                d.alreadyExists = Boolean(msg.alreadyExists);
                 d.percent = 100;
                 d.speed = "";
                 d.eta = "";
                 if (msg.title) d.title = msg.title;
                 if (msg.filepath) d.filepath = msg.filepath;
-                maybeNotify(bgT("notifComplete"), d.title || d.url);
+                maybeNotify(
+                    bgT(d.alreadyExists ? "notifAlreadyExists" : "notifComplete"),
+                    d.title || d.url
+                );
             }
             updateBadge("✓", "#16a34a");
             persistSessionState();

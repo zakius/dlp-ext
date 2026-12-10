@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "yt-dlp Downloader",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "description": "Download videos using yt-dlp directly from Firefox",
   "icons": {
     "16": "icons/icon-16.png",

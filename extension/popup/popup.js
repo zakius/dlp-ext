@@ -257,7 +257,7 @@ function renderDownloads(downloads) {
             const pct = Math.round(item.percent || 0);
             left.textContent = `${t('statusDownloading')} ${pct}%`;
         } else if (item.status === 'complete') {
-            left.textContent = t('statusComplete');
+            left.textContent = item.alreadyExists ? t('statusAlreadyExists') : t('statusComplete');
         } else if (item.status === 'cancelled') {
             left.textContent = t('statusCancelled');
         } else {
