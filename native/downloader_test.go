@@ -122,13 +122,36 @@ func TestBuildYtdlpArgs(t *testing.T) {
 }
 
 func TestParseAlreadyDownloaded(t *testing.T) {
-	line := `[download] /home/user/Downloads/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4 has already been downloaded`
-	p, ok := ParseAlreadyDownloaded(line)
-	if !ok {
-		t.Fatal("expected already-downloaded line to match")
+	cases := []struct {
+		line string
+		want string
+	}{
+		{
+			line: `[download] /home/user/Pobrane/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4 has already been downloaded`,
+			want: `/home/user/Pobrane/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4`,
+		},
+		{
+			line: `[download] /home/user/Pobrane/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4 has already been downloaded and merged`,
+			want: `/home/user/Pobrane/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4`,
+		},
 	}
-	want := `/home/user/Downloads/Cool Video - @mkbhd - dQw4w9WgXcQ.mp4`
-	if p != want {
-		t.Fatalf("got %q, want %q", p, want)
+	for _, tc := range cases {
+		p, ok := ParseAlreadyDownloaded(tc.line)
+		if !ok {
+			t.Fatalf("expected already-downloaded line to match: %s", tc.line)
+		}
+		if p != tc.want {
+			t.Fatalf("got %q, want %q", p, tc.want)
+		}
+	}
+}
+
+func TestParseXDGDownloadDir(t *testing.T) {
+	sample := `# Comment
+XDG_DESKTOP_DIR="$HOME/Pulpit"
+XDG_DOWNLOAD_DIR="$HOME/Pobrane"
+`
+	if got := parseXDGDownloadDir(sample, "/home/mama"); got != "/home/mama/Pobrane" {
+		t.Fatalf("got %q, want /home/mama/Pobrane", got)
 	}
 }

@@ -5,6 +5,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -74,4 +76,22 @@ func unregisterPlatformHost() error {
 		}
 	}
 	return nil
+}
+
+// detectPlatformDownloadDir reads the Windows User Shell Folders Downloads GUID.
+func detectPlatformDownloadDir() string {
+	const shellFolders = `Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders`
+	const downloadsGUID = `{374DE290-123F-4565-9164-39C4925E467B}`
+
+	key, err := registry.OpenKey(registry.CURRENT_USER, shellFolders, registry.QUERY_VALUE)
+	if err == nil {
+		defer key.Close()
+		if val, _, err := key.GetStringValue(downloadsGUID); err == nil && strings.TrimSpace(val) != "" {
+			if expanded, err := registry.ExpandString(val); err == nil && strings.TrimSpace(expanded) != "" {
+				return filepath.Clean(expanded)
+			}
+			return filepath.Clean(val)
+		}
+	}
+	return filepath.Join(getHomeDir(), "Downloads")
 }

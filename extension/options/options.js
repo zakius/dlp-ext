@@ -100,6 +100,14 @@ async function init() {
     if (browser.runtime.getURL('').startsWith('chrome-extension://')) {
         chromiumExtDirGroup.hidden = false;
     }
+    try {
+        const res = await browser.runtime.sendMessage({ type: 'get-state' });
+        if (res?.state?.connectorInfo?.defaultDownloadDir) {
+            downloadDirInput.placeholder = res.state.connectorInfo.defaultDownloadDir;
+        }
+    } catch {
+        // ignore if connector not connected yet
+    }
     await loadOptions();
 }
 

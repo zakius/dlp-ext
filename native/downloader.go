@@ -204,6 +204,9 @@ func NewDownloadManager(proto *Protocol) *DownloadManager {
 }
 
 func defaultDownloadDir() string {
+	if dir := detectPlatformDownloadDir(); dir != "" {
+		return dir
+	}
 	return filepath.Join(getHomeDir(), "Downloads")
 }
 
@@ -239,14 +242,16 @@ func hasAnyFlag(args []string, flags ...string) bool {
 	return false
 }
 
-// ParseAlreadyDownloaded detects yt-dlp's "[download] <path> has already been downloaded" line.
+// ParseAlreadyDownloaded detects yt-dlp's "[download] <path> has already been downloaded"
+// (and "... has already been downloaded and merged") lines.
 func ParseAlreadyDownloaded(line string) (string, bool) {
 	const prefix = "[download] "
-	const suffix = " has already been downloaded"
+	const marker = " has already been downloaded"
 	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, prefix) && strings.HasSuffix(trimmed, suffix) {
-		p := strings.TrimSpace(trimmed[len(prefix) : len(trimmed)-len(suffix)])
-		return p, true
+	if idx := strings.Index(trimmed, marker); idx != -1 {
+		p := trimmed[:idx]
+		p = strings.TrimPrefix(p, prefix)
+		return strings.TrimSpace(p), true
 	}
 	return "", false
 }
@@ -352,6 +357,8 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 
 func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, rawURL string) []string {
 	args := []string{
+		"--no-quiet",
+		"--no-simulate",
 		"--newline",
 		"--progress",
 		"--no-colors",
