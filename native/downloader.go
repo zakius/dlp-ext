@@ -271,6 +271,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		_ = m.proto.Send(map[string]any{
 			"type":  "download_error",
 			"id":    id,
+			"code":  "invalid_url",
 			"error": err.Error(),
 		})
 		return
@@ -285,7 +286,8 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		_ = m.proto.Send(map[string]any{
 			"type":  "download_error",
 			"id":    id,
-			"error": fmt.Sprintf("yt-dlp executable not found (%s). Install yt-dlp or configure its path in Options.", ytBin),
+			"code":  "ytdlp_not_found",
+			"error": fmt.Sprintf("yt-dlp executable not found (%s).", ytBin),
 		})
 		return
 	}
@@ -300,7 +302,8 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		_ = m.proto.Send(map[string]any{
 			"type":  "download_error",
 			"id":    id,
-			"error": fmt.Sprintf("failed to create download directory %s: %v", downloadDir, err),
+			"code":  "dir_error",
+			"error": err.Error(),
 		})
 		return
 	}
@@ -313,6 +316,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 			_ = m.proto.Send(map[string]any{
 				"type":  "download_error",
 				"id":    id,
+				"code":  "bad_args",
 				"error": err.Error(),
 			})
 			return

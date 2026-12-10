@@ -263,6 +263,39 @@ function createButton(label, className, onClick) {
     return btn;
 }
 
+const PRESET_LABEL_KEYS = {
+    best: 'presetBest',
+    '1080p': 'preset1080p',
+    audio: 'presetAudio',
+    custom: 'presetCustom',
+};
+
+const YTDLP_ERROR_MAP = [
+    ['Unsupported URL', 'err_unsupportedUrl'],
+    ['Video unavailable', 'err_videoUnavailable'],
+    ['Private video', 'err_privateVideo'],
+    ['Sign in to confirm your age', 'err_ageRestricted'],
+    ['This video is not available', 'err_unavailableInCountry'],
+    ['Unable to download webpage', 'err_webpageDownloadError'],
+    ['No video formats found', 'err_noVideoFormats'],
+    ['Live stream', 'err_liveStream'],
+];
+
+function formatDownloadError(item) {
+    if (item.errorCode) {
+        const key = `err_${item.errorCode}`;
+        const translated = t(key);
+        if (translated !== key) return translated;
+    }
+    const raw = item.error || '';
+    for (const [needle, key] of YTDLP_ERROR_MAP) {
+        if (raw.includes(needle)) {
+            return t(key);
+        }
+    }
+    return raw;
+}
+
 function renderDownloads(downloads) {
     downloadsListEl.textContent = '';
 
@@ -308,9 +341,12 @@ function renderDownloads(downloads) {
 
         const right = document.createElement('span');
         const parts = [];
-        if (item.preset) parts.push(item.preset);
+        if (item.preset) {
+            const pKey = PRESET_LABEL_KEYS[item.preset];
+            parts.push(pKey ? t(pKey) : item.preset);
+        }
         if (item.status === 'downloading' && item.speed) parts.push(item.speed);
-        if (item.status === 'downloading' && item.eta) parts.push(`ETA ${item.eta}`);
+        if (item.status === 'downloading' && item.eta) parts.push(`${t('etaLabel')} ${item.eta}`);
         right.textContent = parts.join(' · ');
 
         meta.appendChild(left);
@@ -332,7 +368,7 @@ function renderDownloads(downloads) {
         if (item.error && item.status === 'error') {
             const errEl = document.createElement('div');
             errEl.className = 'dl-error';
-            errEl.textContent = item.error;
+            errEl.textContent = formatDownloadError(item);
             card.appendChild(errEl);
         }
 
@@ -378,7 +414,10 @@ function formatUpdateToast(updateStatus) {
     }
     if (updateStatus.code) {
         const key = `updateCode_${updateStatus.code}`;
-        const translated = t(key);
+        const translated = t(key, {
+            version: updateStatus.version || '',
+            message: updateStatus.message || '',
+        });
         if (translated !== key) return translated;
     }
     return updateStatus.message;

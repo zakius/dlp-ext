@@ -159,6 +159,7 @@ func runNativeHost() {
 					_ = proto.Send(map[string]any{
 						"type":    "self_update_result",
 						"status":  "error",
+						"code":    "connector_update_failed",
 						"message": err.Error(),
 					})
 					return
@@ -167,6 +168,7 @@ func runNativeHost() {
 					_ = proto.Send(map[string]any{
 						"type":    "self_update_result",
 						"status":  "up_to_date",
+						"code":    "connector_up_to_date",
 						"version": ConnectorVersion,
 						"message": "Connector is already up to date.",
 					})
@@ -175,6 +177,7 @@ func runNativeHost() {
 				_ = proto.Send(map[string]any{
 					"type":            "self_update_result",
 					"status":          "updated",
+					"code":            "connector_updated",
 					"version":         info.LatestVersion,
 					"restartRequired": true,
 					"message":         fmt.Sprintf("Connector updated to v%s. Reconnecting...", info.LatestVersion),
@@ -203,6 +206,7 @@ func runNativeHost() {
 					_ = proto.Send(map[string]any{
 						"type":    "ext_update_result",
 						"status":  "error",
+						"code":    "ext_update_failed",
 						"message": err.Error(),
 					})
 					return
@@ -210,6 +214,7 @@ func runNativeHost() {
 				_ = proto.Send(map[string]any{
 					"type":    "ext_update_result",
 					"status":  "updated",
+					"code":    "ext_updated",
 					"version": newVer,
 					"message": fmt.Sprintf("Extension updated to v%s.", newVer),
 				})
@@ -234,6 +239,7 @@ func runNativeHost() {
 					_ = proto.Send(map[string]any{
 						"type":    "setup_result",
 						"status":  "error",
+						"code":    "setup_failed",
 						"message": err.Error(),
 						"actions": actions,
 					})
@@ -243,6 +249,7 @@ func runNativeHost() {
 				_ = proto.Send(map[string]any{
 					"type":    "setup_result",
 					"status":  "ok",
+					"code":    "setup_ok",
 					"actions": actions,
 					"tools":   tools,
 					"message": strings.Join(actions, "; "),
@@ -367,6 +374,13 @@ func runInteractiveInstall(chromeID string, withDeps bool, rtName string, useGUI
 		actions, err := SetupDependencies(context.Background(), "", rtName, reportProgress)
 		for _, act := range actions {
 			fmt.Println("  ✓", act)
+			if pl {
+				act = strings.Replace(act, "Installed yt-dlp ->", "Zainstalowano yt-dlp →", 1)
+				act = strings.Replace(act, "yt-dlp already present ->", "yt-dlp jest już zainstalowany →", 1)
+				act = strings.Replace(act, "Installed deno ->", "Zainstalowano deno →", 1)
+				act = strings.Replace(act, "Installed quickjs ->", "Zainstalowano quickjs →", 1)
+				act = strings.Replace(act, "JS runtime already present", "Środowisko JS jest już zainstalowane", 1)
+			}
 			summaryLines = append(summaryLines, "• "+act)
 		}
 		if err != nil {

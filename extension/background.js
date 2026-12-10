@@ -28,6 +28,7 @@ const BG_I18N = {
         notifConnectorUpdateBody: "A newer ytdlp-connector (v{version}) is available. Open the extension popup to update.",
         invalidUrl: "Only http:// and https:// URLs can be downloaded.",
         disconnected: "Native connector disconnected.",
+        diagTimeout: "Timed out waiting for diagnostics from native connector.",
     },
     pl: {
         menuDownloadLink: "Pobierz link przez yt-dlp",
@@ -39,6 +40,7 @@ const BG_I18N = {
         notifConnectorUpdateBody: "Dostępna jest nowa wersja konektora (v{version}). Otwórz wtyczkę, aby zaktualizować.",
         invalidUrl: "Obsługiwane są tylko adresy http:// i https://.",
         disconnected: "Konektor natywny został rozłączony.",
+        diagTimeout: "Przekroczono czas oczekiwania na diagnostykę z konektora.",
     },
 };
 
@@ -357,6 +359,8 @@ function handleNativeMessage(msg) {
             state.busyProgress = null;
             state.updateStatus = {
                 status: msg.status,
+                code: msg.code || (msg.status === "updated" ? "ext_updated" : "ext_update_failed"),
+                version: msg.version || "",
                 message: msg.message,
                 at: Date.now(),
             };
@@ -378,6 +382,8 @@ function handleNativeMessage(msg) {
             state.busyProgress = null;
             state.updateStatus = {
                 status: msg.status,
+                code: msg.code || "",
+                version: msg.version || "",
                 message: msg.message,
                 at: Date.now(),
             };
@@ -422,6 +428,7 @@ function handleNativeMessage(msg) {
             }
             state.updateStatus = {
                 status: msg.status,
+                code: msg.code || (msg.status === "ok" ? "setup_ok" : "setup_failed"),
                 message: msg.message,
                 at: Date.now(),
             };
@@ -484,11 +491,14 @@ function handleNativeMessage(msg) {
             const d = findDownload(msg.id);
             if (d) {
                 d.status = msg.cancelled ? "cancelled" : "error";
-                d.error = msg.cancelled ? null : (msg.error || bgT("notifFailed"));
+                d.errorCode = msg.code || "";
+                d.error = msg.cancelled ? null : (msg.error || "");
                 d.speed = "";
                 d.eta = "";
                 if (!msg.cancelled) {
-                    maybeNotify(bgT("notifFailed"), `${d.title || d.url}\n${d.error}`);
+                    getSettings().then(() => {
+                        maybeNotify(bgT("notifFailed"), `${d.title || d.url}${d.error ? `\n${d.error}` : ""}`);
+                    });
                 }
             }
             updateBadge(msg.cancelled ? null : "!", "#dc2626");
@@ -740,7 +750,7 @@ async function handleRuntimeMessage(message) {
                     const timer = setTimeout(() => {
                         if (pendingDiagnosticsResolver) {
                             pendingDiagnosticsResolver = null;
-                            resolve({ error: "Timed out waiting for diagnostics from native connector." });
+                            resolve({ error: bgT("diagTimeout") });
                         }
                     }, 8000);
                     pendingDiagnosticsResolver = (result) => {
