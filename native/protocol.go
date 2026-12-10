@@ -24,6 +24,7 @@ type IncomingMessage struct {
 	YtdlpPath   string `json:"ytdlpPath,omitempty"`
 	DownloadDir string `json:"downloadDir,omitempty"`
 	YtdlpArgs   string `json:"ytdlpArgs,omitempty"`
+	Cookies     string `json:"cookies,omitempty"`
 	Path        string `json:"path,omitempty"`
 	Runtime     string `json:"runtime,omitempty"`
 	Force       bool   `json:"force,omitempty"`

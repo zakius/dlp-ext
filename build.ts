@@ -99,6 +99,8 @@ async function buildExtensions() {
     const chromiumManifest = structuredClone(baseManifest);
     delete chromiumManifest.browser_specific_settings;
     chromiumManifest.background = { service_worker: 'background.js' };
+    chromiumManifest.optional_permissions = ['cookies'];
+    chromiumManifest.optional_host_permissions = ['http://*/*', 'https://*/*'];
     // Public RSA key (no private key needed) deriving fixed Chromium extension ID: pppkojhiibifapofajmalniikgomljnm
     chromiumManifest.key = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4PRDNHov0SxWcnxw+g/W2SlaG1xdzLHP/cvqGexFUWyiWY0tP7TMGi0YlAZuRxtc7s11BhYl3sISBrwJrJymaonBYfE1Hm/F+pJ5lrvS26Yj6I2t4KszglVJz8LH8KTCi+OmlfJKAo4fWj3icgzDe743+Y2Ddnkr+O8+eRR8RXtf4C3GQqUVHP8h+2+/ldKkphB1nfOwVsVX6vRpWYsYpoA3Cl45YiO+JUUyYox0soi0SO/W+bMRWgx2k3sHDBCZf4kAOxzmnzvZy9B4VqLgQ/JBPYD2cPS3YNvrFktN2l9da8ucwv7l+DOeNnQcmgHFLe8qYKf/X3CS2qD0VTROvwIDAQAB';
     writeFileSync(join(chromiumDir, 'manifest.json'), JSON.stringify(chromiumManifest, null, 2) + '\n');

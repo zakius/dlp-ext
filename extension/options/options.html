@@ -49,6 +49,16 @@
             </div>
 
             <div class="form-group">
+                <label for="cookie-mode" data-i18n="cookieModeLabel"></label>
+                <select id="cookie-mode">
+                    <option value="never" data-i18n="cookieModeNever"></option>
+                    <option value="ask" data-i18n="cookieModeAsk"></option>
+                    <option value="auto" data-i18n="cookieModeAuto"></option>
+                </select>
+                <p class="description" data-i18n="cookieModeDesc"></p>
+            </div>
+
+            <div class="form-group">
                 <label for="ytdlp-args" data-i18n="ytdlpArgsLabel"></label>
                 <textarea id="ytdlp-args" rows="3" placeholder="--cookies-from-browser firefox"></textarea>
                 <p class="description" data-i18n="ytdlpArgsDesc"></p>

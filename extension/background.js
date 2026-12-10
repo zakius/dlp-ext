@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS = {
     downloadDir: "",
     chromiumExtDir: "",
     defaultPreset: "best",
+    cookieMode: "ask", // "never" | "ask" | "auto"
     ytdlpArgs: "",
     uiLanguage: "auto", // "auto" | "pl" | "en"
     notificationsEnabled: true,
@@ -492,10 +493,29 @@ function handleNativeMessage(msg) {
             if (d) {
                 d.status = msg.cancelled ? "cancelled" : "error";
                 d.errorCode = msg.code || "";
+                d.accessError = Boolean(msg.accessError);
                 d.error = msg.cancelled ? null : (msg.error || "");
                 d.speed = "";
                 d.eta = "";
-                if (!msg.cancelled) {
+
+                if (!msg.cancelled && d.accessError && !d.usedCookies) {
+                    getSettings().then(async (settings) => {
+                        if (settings.cookieMode === "auto") {
+                            const cookieText = await exportNetscapeCookies(d.url, d.cookieStoreId);
+                            if (cookieText) {
+                                // Remove failed attempt and immediately retry once with cookies.
+                                state.downloads = state.downloads.filter((x) => x.id !== d.id);
+                                await startDownload(d.url, d.preset, {
+                                    useCookies: true,
+                                    cookieStoreId: d.cookieStoreId,
+                                    cookiesText: cookieText,
+                                });
+                                return;
+                            }
+                        }
+                        maybeNotify(bgT("notifFailed"), `${d.title || d.url}${d.error ? `\n${d.error}` : ""}`);
+                    });
+                } else if (!msg.cancelled) {
                     getSettings().then(() => {
                         maybeNotify(bgT("notifFailed"), `${d.title || d.url}${d.error ? `\n${d.error}` : ""}`);
                     });
@@ -537,6 +557,32 @@ function handleNativeMessage(msg) {
     }
 }
 
+async function exportNetscapeCookies(rawUrl, cookieStoreId) {
+    if (!browser.cookies?.getAll) return "";
+    try {
+        const query = { url: rawUrl };
+        if (cookieStoreId) {
+            query.storeId = cookieStoreId;
+        }
+        const cookies = await browser.cookies.getAll(query);
+        if (!Array.isArray(cookies) || cookies.length === 0) return "";
+
+        const lines = ["# Netscape HTTP Cookie File"];
+        for (const c of cookies) {
+            const domain = c.domain || "";
+            const includeSubdomains = domain.startsWith(".") ? "TRUE" : "FALSE";
+            const path = c.path || "/";
+            const secure = c.secure ? "TRUE" : "FALSE";
+            const expiry = c.expirationDate ? Math.floor(c.expirationDate) : 0;
+            lines.push([domain, includeSubdomains, path, secure, expiry, c.name, c.value].join("\t"));
+        }
+        return lines.join("\n") + "\n";
+    } catch (err) {
+        console.warn("Cookie export unavailable:", err);
+        return "";
+    }
+}
+
 function isValidHttpUrl(raw) {
     try {
         const u = new URL(raw);
@@ -546,7 +592,7 @@ function isValidHttpUrl(raw) {
     }
 }
 
-async function startDownload(rawUrl, presetOverride) {
+async function startDownload(rawUrl, presetOverride, options = {}) {
     if (!isValidHttpUrl(rawUrl)) {
         return { ok: false, error: bgT("invalidUrl") };
     }
@@ -554,6 +600,13 @@ async function startDownload(rawUrl, presetOverride) {
     const settings = await getSettings();
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const preset = presetOverride || settings.defaultPreset || "best";
+    const useCookies = Boolean(options.useCookies);
+    const cookieStoreId = options.cookieStoreId || "";
+
+    let cookiesText = options.cookiesText || "";
+    if (useCookies && !cookiesText) {
+        cookiesText = await exportNetscapeCookies(rawUrl, cookieStoreId);
+    }
 
     upsertDownload({
         id,
@@ -566,6 +619,10 @@ async function startDownload(rawUrl, presetOverride) {
         eta: "",
         filepath: "",
         error: null,
+        errorCode: "",
+        accessError: false,
+        usedCookies: useCookies && Boolean(cookiesText),
+        cookieStoreId,
         createdAt: Date.now(),
     });
 
@@ -590,6 +647,7 @@ async function startDownload(rawUrl, presetOverride) {
             ytdlpPath: settings.ytdlpPath,
             downloadDir: settings.downloadDir,
             ytdlpArgs: settings.ytdlpArgs,
+            cookies: cookiesText || undefined,
         });
     } catch (err) {
         const d = findDownload(id);
@@ -630,12 +688,13 @@ browser.runtime.onStartup.addListener(setupContextMenus);
 setupContextMenus();
 
 browser.contextMenus.onClicked.addListener(async (info, tab) => {
+    const cookieStoreId = tab?.cookieStoreId || "";
     if (info.menuItemId === "ytdlp-download-link" && info.linkUrl) {
-        await startDownload(info.linkUrl);
+        await startDownload(info.linkUrl, null, { cookieStoreId });
     } else if (info.menuItemId === "ytdlp-download-page") {
         const targetUrl = info.srcUrl || info.pageUrl || tab?.url;
         if (targetUrl) {
-            await startDownload(targetUrl);
+            await startDownload(targetUrl, null, { cookieStoreId });
         }
     }
 });
@@ -651,12 +710,26 @@ async function handleRuntimeMessage(message) {
             }
 
             case "download":
-                return startDownload(message.url, message.preset);
+                return startDownload(message.url, message.preset, {
+                    cookieStoreId: message.cookieStoreId || "",
+                });
 
             case "retry": {
                 const prev = findDownload(message.id);
                 if (!prev) return { ok: false };
-                return startDownload(prev.url, prev.preset);
+                return startDownload(prev.url, prev.preset, {
+                    cookieStoreId: prev.cookieStoreId || "",
+                });
+            }
+
+            case "retry-with-cookies": {
+                const prev = findDownload(message.id);
+                if (!prev) return { ok: false };
+                state.downloads = state.downloads.filter((d) => d.id !== prev.id);
+                return startDownload(prev.url, prev.preset, {
+                    useCookies: true,
+                    cookieStoreId: prev.cookieStoreId || "",
+                });
             }
 
             case "cancel": {

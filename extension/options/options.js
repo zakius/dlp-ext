@@ -10,6 +10,7 @@ const chromiumExtDirGroup = document.getElementById('chromium-ext-dir-group');
 const chromiumExtDirInput = document.getElementById('chromium-ext-dir');
 const uiLanguageSelect = document.getElementById('ui-language');
 const defaultPresetSelect = document.getElementById('default-preset');
+const cookieModeSelect = document.getElementById('cookie-mode');
 const ytdlpArgsInput = document.getElementById('ytdlp-args');
 const notificationsCheckbox = document.getElementById('notifications-enabled');
 const autoUpdateCheckbox = document.getElementById('auto-update-ytdlp');
@@ -25,6 +26,7 @@ const DEFAULTS = {
     chromiumExtDir: '',
     uiLanguage: 'auto',
     defaultPreset: 'best',
+    cookieMode: 'ask',
     ytdlpArgs: '',
     notificationsEnabled: true,
     autoUpdateYtdlp: true,
@@ -48,6 +50,7 @@ async function loadOptions() {
     chromiumExtDirInput.value = result.chromiumExtDir || '';
     uiLanguageSelect.value = result.uiLanguage || 'auto';
     defaultPresetSelect.value = result.defaultPreset;
+    cookieModeSelect.value = result.cookieMode || 'ask';
     ytdlpArgsInput.value = result.ytdlpArgs;
     notificationsCheckbox.checked = Boolean(result.notificationsEnabled);
     autoUpdateCheckbox.checked = Boolean(result.autoUpdateYtdlp);
@@ -55,12 +58,29 @@ async function loadOptions() {
 
 async function saveOptions(e) {
     e.preventDefault();
+    let cookieMode = cookieModeSelect.value || 'ask';
+    if (cookieMode === 'auto') {
+        try {
+            const granted = await browser.permissions.request({
+                permissions: ['cookies'],
+                origins: ['http://*/*', 'https://*/*'],
+            });
+            if (!granted) {
+                cookieMode = 'ask';
+                cookieModeSelect.value = 'ask';
+                showStatus(t('cookiePermissionDenied'));
+            }
+        } catch {
+            // ignore if permissions API unavailable
+        }
+    }
     await browser.storage.local.set({
         ytdlpPath: ytdlpPathInput.value.trim() || 'yt-dlp',
         downloadDir: downloadDirInput.value.trim(),
         chromiumExtDir: chromiumExtDirInput.value.trim(),
         uiLanguage: uiLanguageSelect.value || 'auto',
         defaultPreset: defaultPresetSelect.value || 'best',
+        cookieMode,
         ytdlpArgs: ytdlpArgsInput.value.trim(),
         notificationsEnabled: notificationsCheckbox.checked,
         autoUpdateYtdlp: autoUpdateCheckbox.checked,

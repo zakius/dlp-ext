@@ -18,6 +18,7 @@ const optionsBtn = document.getElementById('options-btn');
 
 let selectedPreset = 'best';
 let currentTabUrl = '';
+let currentTabCookieStoreId = '';
 let toastTimer = null;
 let platformInfo = { os: 'linux', arch: 'x86-64' };
 let currentSettings = {};
@@ -390,6 +391,26 @@ function renderDownloads(downloads) {
                 );
             }
             if (item.status === 'error' || item.status === 'cancelled') {
+                if (item.status === 'error' && item.accessError && !item.usedCookies && currentSettings?.cookieMode !== 'never') {
+                    actions.appendChild(
+                        createButton(t('retryWithCookies'), 'mini-btn', async () => {
+                            try {
+                                const origin = new URL(item.url).origin + '/*';
+                                const granted = await browser.permissions.request({
+                                    permissions: ['cookies'],
+                                    origins: [origin],
+                                });
+                                if (!granted) {
+                                    showToast(t('cookiePermissionDenied'));
+                                    return;
+                                }
+                            } catch {
+                                // Some browsers may already grant or handle via optional_permissions
+                            }
+                            browser.runtime.sendMessage({ type: 'retry-with-cookies', id: item.id });
+                        })
+                    );
+                }
                 actions.appendChild(
                     createButton(t('retry'), 'mini-btn', () => {
                         browser.runtime.sendMessage({ type: 'retry', id: item.id });
@@ -461,6 +482,7 @@ downloadBtn.addEventListener('click', async () => {
         type: 'download',
         url: currentTabUrl,
         preset: selectedPreset,
+        cookieStoreId: currentTabCookieStoreId,
     });
     if (res && !res.ok && res.error) {
         showToast(res.error);
@@ -511,6 +533,7 @@ async function init() {
     try {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });
         const url = tabs[0]?.url || '';
+        currentTabCookieStoreId = tabs[0]?.cookieStoreId || '';
         if (url.startsWith('http://') || url.startsWith('https://')) {
             currentTabUrl = url;
             downloadBtn.disabled = false;

@@ -242,6 +242,53 @@ func hasAnyFlag(args []string, flags ...string) bool {
 	return false
 }
 
+// IsAccessError returns true when yt-dlp stderr indicates an auth, age-gate,
+// private/members-only, or bot-check failure that cookies may resolve.
+func IsAccessError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	needles := []string{
+		"sign in to confirm",
+		"sign in to view",
+		"private video",
+		"members-only",
+		"join this channel",
+		"registered users",
+		"requires authentication",
+		"login required",
+		"must be logged in",
+		"use --cookies",
+		"http error 401",
+		"http error 403",
+		"confirm you're not a bot",
+		"confirm you’re not a bot",
+	}
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeTempCookieFile(content string) (string, error) {
+	f, err := os.CreateTemp("", "ytdlp-cookies-*.txt")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	_ = os.Chmod(name, 0o600)
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		_ = os.Remove(name)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
 // ParseAlreadyDownloaded detects yt-dlp's "[download] <path> has already been downloaded"
 // (and "... has already been downloaded and merged") lines.
 func ParseAlreadyDownloaded(line string) (string, bool) {
@@ -328,8 +375,22 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		}
 	}
 
+	var cookieFile string
+	if strings.TrimSpace(req.Cookies) != "" {
+		var err error
+		cookieFile, err = writeTempCookieFile(req.Cookies)
+		if err != nil {
+			_ = m.proto.Send(map[string]any{
+				"type":  "download_error",
+				"id":    id,
+				"error": fmt.Sprintf("failed to write temporary cookie file: %v", err),
+			})
+			return
+		}
+	}
+
 	tools := DetectTools(parentCtx, resolvedYtdlp)
-	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, req.URL)
+	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, cookieFile, req.URL)
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	job := &DownloadJob{
@@ -342,6 +403,9 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	if _, exists := m.jobs[id]; exists {
 		m.mu.Unlock()
 		cancel()
+		if cookieFile != "" {
+			_ = os.Remove(cookieFile)
+		}
 		_ = m.proto.Send(map[string]any{
 			"type":  "download_error",
 			"id":    id,
@@ -352,10 +416,10 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	m.jobs[id] = job
 	m.mu.Unlock()
 
-	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args)
+	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, cookieFile)
 }
 
-func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, rawURL string) []string {
+func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, cookieFile, rawURL string) []string {
 	args := []string{
 		"--no-quiet",
 		"--no-simulate",
@@ -391,6 +455,10 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 		args = append(args, customArgs...)
 	}
 
+	if cookieFile != "" && !hasAnyFlag(customArgs, "--cookies", "--cookies-from-browser") {
+		args = append(args, "--cookies", cookieFile)
+	}
+
 	// Pass detected JS runtime if user didn't explicitly configure --js-runtimes.
 	if !hasFlag(customArgs, "--js-runtimes") && tools.JSRuntime.Found {
 		args = append(args, "--js-runtimes", fmt.Sprintf("%s:%s", tools.JSRuntime.Name, tools.JSRuntime.Path))
@@ -405,9 +473,12 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 	return args
 }
 
-func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string) {
+func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string, cookieFile string) {
 	defer func() {
 		job.cancel()
+		if cookieFile != "" {
+			_ = os.Remove(cookieFile)
+		}
 		m.mu.Lock()
 		delete(m.jobs, job.ID)
 		m.mu.Unlock()
@@ -527,9 +598,10 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 		}
 		LogError("Download %s failed: %s", job.ID, errText)
 		_ = m.proto.Send(map[string]any{
-			"type":  "download_error",
-			"id":    job.ID,
-			"error": errText,
+			"type":        "download_error",
+			"id":          job.ID,
+			"error":       errText,
+			"accessError": IsAccessError(errText),
 		})
 		return
 	}

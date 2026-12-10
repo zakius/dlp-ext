@@ -99,7 +99,7 @@ func TestBuildYtdlpArgs(t *testing.T) {
 		Ffmpeg:    ToolInfo{Found: true, Name: "ffmpeg", Path: "/usr/bin/ffmpeg"},
 		JSRuntime: ToolInfo{Found: true, Name: "deno", Path: "/home/u/.deno/bin/deno"},
 	}
-	args := buildYtdlpArgs("1080p", "/tmp/dl", nil, tools, "https://youtu.be/abc")
+	args := buildYtdlpArgs("1080p", "/tmp/dl", nil, tools, "", "https://youtu.be/abc")
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--js-runtimes deno:/home/u/.deno/bin/deno") {
 		t.Errorf("expected --js-runtimes deno, got: %s", joined)
@@ -112,12 +112,27 @@ func TestBuildYtdlpArgs(t *testing.T) {
 	}
 
 	// Respect user's explicit --js-runtimes and -o
-	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs", "-o", "%(id)s.%(ext)s"}, tools, "https://youtu.be/abc")
+	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs", "-o", "%(id)s.%(ext)s"}, tools, "/tmp/c.txt", "https://youtu.be/abc")
 	if strings.Contains(strings.Join(args2, " "), "deno:") {
 		t.Errorf("should not override user --js-runtimes, got: %v", args2)
 	}
 	if strings.Contains(strings.Join(args2, " "), defaultOutputTemplate) {
 		t.Errorf("should not override user -o template, got: %v", args2)
+	}
+	if !strings.Contains(strings.Join(args2, " "), "--cookies /tmp/c.txt") {
+		t.Errorf("expected --cookies /tmp/c.txt, got: %v", args2)
+	}
+}
+
+func TestIsAccessError(t *testing.T) {
+	if !IsAccessError("ERROR: [youtube] abc: Sign in to confirm your age.") {
+		t.Error("expected age-gate to be detected as access error")
+	}
+	if !IsAccessError("ERROR: HTTP Error 403: Forbidden") {
+		t.Error("expected 403 to be detected as access error")
+	}
+	if IsAccessError("ERROR: Unsupported URL: https://example.com") {
+		t.Error("did not expect unsupported URL to be an access error")
 	}
 }
 
