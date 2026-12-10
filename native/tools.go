@@ -193,7 +193,43 @@ func probeVersion(ctx context.Context, bin string, flag string) string {
 	return strings.TrimSpace(line)
 }
 
-// DetectTools checks yt-dlp, ffmpeg, and supported JS runtimes (deno -> quickjs -> node).
+// DetectToolsFast checks yt-dlp, ffmpeg, and supported JS runtimes without spawning
+// subprocesses for --version, so `hello_ack` responds in <10ms even on Windows.
+func DetectToolsFast(ytdlpPath string) ToolsStatus {
+	var status ToolsStatus
+
+	ytBin := strings.TrimSpace(ytdlpPath)
+	if ytBin == "" {
+		ytBin = "yt-dlp"
+	}
+	if p, ok := FindExecutable(ytBin); ok {
+		status.Ytdlp = ToolInfo{Found: true, Name: "yt-dlp", Path: p}
+	}
+	if p, ok := FindExecutable("ffmpeg"); ok {
+		status.Ffmpeg = ToolInfo{Found: true, Name: "ffmpeg", Path: p}
+	}
+
+	candidates := []struct {
+		runtimeName string
+		binaries    []string
+	}{
+		{"deno", []string{"deno"}},
+		{"quickjs", []string{"qjs", "quickjs"}},
+		{"node", []string{"node"}},
+	}
+	for _, c := range candidates {
+		for _, bin := range c.binaries {
+			if p, ok := FindExecutable(bin); ok {
+				status.JSRuntime = ToolInfo{Found: true, Name: c.runtimeName, Path: p}
+				return status
+			}
+		}
+	}
+	return status
+}
+
+// DetectTools checks yt-dlp, ffmpeg, and supported JS runtimes (deno -> quickjs -> node)
+// including probing versions (used by `doctor` / diagnostics).
 // Bun is intentionally omitted because yt-dlp deprecated Bun support.
 func DetectTools(ctx context.Context, ytdlpPath string) ToolsStatus {
 	var status ToolsStatus

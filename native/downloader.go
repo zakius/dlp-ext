@@ -405,7 +405,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		}
 	}
 
-	tools := DetectTools(parentCtx, resolvedYtdlp)
+	tools := DetectToolsFast(resolvedYtdlp)
 	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, cookieFile, req.URL)
 
 	ctx, cancel := context.WithCancel(parentCtx)

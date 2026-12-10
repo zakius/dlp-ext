@@ -268,7 +268,7 @@ function ensureNativeConnection(settings) {
             state.connectionError = bgT("disconnected");
             broadcastState();
         }
-    }, 2500);
+    }, 8000);
 
     currentPort.onMessage.addListener(handleNativeMessage);
     currentPort.onDisconnect.addListener((disconnectedPort) => {

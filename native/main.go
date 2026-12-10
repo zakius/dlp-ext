@@ -95,7 +95,7 @@ func runNativeHost() {
 
 		switch msg.Type {
 		case "hello":
-			tools := DetectTools(ctx, msg.YtdlpPath)
+			tools := DetectToolsFast(msg.YtdlpPath)
 			_ = proto.Send(map[string]any{
 				"type":               "hello_ack",
 				"version":            ConnectorVersion,
