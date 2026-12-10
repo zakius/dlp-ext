@@ -186,6 +186,8 @@ type DownloadJob struct {
 	ID        string
 	URL       string
 	Title     string
+	mu        sync.Mutex
+	cmd       *exec.Cmd
 	cancel    context.CancelFunc
 	cancelled atomic.Bool
 }
@@ -494,6 +496,7 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 	cmd := exec.CommandContext(ctx, ytdlpBin, args...)
 	cmd.Dir = downloadDir
 	cmd.Env = EnrichedEnv()
+	configureChildCmd(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -524,6 +527,14 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 		return
 	}
 
+	job.mu.Lock()
+	job.cmd = cmd
+	alreadyCancelled := job.cancelled.Load()
+	job.mu.Unlock()
+	if alreadyCancelled {
+		killProcessTree(cmd)
+	}
+
 	var (
 		wg            sync.WaitGroup
 		lastTitle     string
@@ -542,6 +553,9 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 		scanner.Split(scanLinesCR)
 
 		for scanner.Scan() {
+			if job.cancelled.Load() {
+				continue
+			}
 			line := scanner.Text()
 			if prog, ok := ParseProgressLine(line); ok {
 				if prog.Title != "" {
@@ -618,21 +632,28 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 
 func (m *DownloadManager) Cancel(id string) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var targets []*DownloadJob
 	if id == "" {
-		found := len(m.jobs) > 0
 		for _, job := range m.jobs {
-			job.cancelled.Store(true)
-			job.cancel()
+			targets = append(targets, job)
 		}
-		return found
+	} else if job, ok := m.jobs[id]; ok {
+		targets = append(targets, job)
 	}
-	job, ok := m.jobs[id]
-	if !ok {
+	m.mu.Unlock()
+
+	if len(targets) == 0 {
 		return false
 	}
-	job.cancelled.Store(true)
-	job.cancel()
+
+	for _, job := range targets {
+		job.cancelled.Store(true)
+		job.mu.Lock()
+		cmd := job.cmd
+		job.mu.Unlock()
+		killProcessTree(cmd)
+		job.cancel()
+	}
 	return true
 }
 

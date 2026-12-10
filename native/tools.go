@@ -99,20 +99,31 @@ func EnrichedPath() string {
 	return strings.Join(parts, sep)
 }
 
-// EnrichedEnv returns os.Environ() with PATH replaced by EnrichedPath().
+// EnrichedEnv returns os.Environ() with PATH replaced by EnrichedPath()
+// and UTF-8 forced for Python/yt-dlp so non-ASCII titles (e.g. Polish) are never mojibake on Windows.
 func EnrichedEnv() []string {
 	env := os.Environ()
-	newPath := EnrichedPath()
-	replaced := false
+	overrides := map[string]string{
+		"PATH":             EnrichedPath(),
+		"PYTHONUTF8":       "1",
+		"PYTHONIOENCODING": "utf-8",
+	}
+	seen := make(map[string]bool)
 	for i, kv := range env {
-		if strings.HasPrefix(strings.ToUpper(kv), "PATH=") {
-			env[i] = "PATH=" + newPath
-			replaced = true
-			break
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		upperKey := strings.ToUpper(kv[:eq])
+		if newVal, ok := overrides[upperKey]; ok {
+			env[i] = kv[:eq] + "=" + newVal
+			seen[upperKey] = true
 		}
 	}
-	if !replaced {
-		env = append(env, "PATH="+newPath)
+	for k, v := range overrides {
+		if !seen[k] {
+			env = append(env, k+"="+v)
+		}
 	}
 	return env
 }

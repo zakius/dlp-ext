@@ -90,6 +90,8 @@ function compareSemver(a, b) {
 }
 
 let port = null;
+let portHelloAcked = false;
+let helloWatchdogTimer = null;
 let badgeClearTimer = null;
 let pendingDiagnosticsResolver = null;
 let didCheckUpdateThisSession = false;
@@ -239,27 +241,53 @@ function upsertDownload(entry) {
 function ensureNativeConnection(settings) {
     if (port) return true;
 
+    portHelloAcked = false;
+    if (helloWatchdogTimer) {
+        clearTimeout(helloWatchdogTimer);
+        helloWatchdogTimer = null;
+    }
+
     try {
         port = browser.runtime.connectNative(NATIVE_HOST_NAME);
     } catch (err) {
         port = null;
         state.connected = false;
+        state.connectorInfo = null;
         state.connectionError = err?.message || bgT("disconnected");
         broadcastState();
         return false;
     }
 
-    state.connected = true;
     state.connectionError = null;
+    const currentPort = port;
 
-    port.onMessage.addListener(handleNativeMessage);
-    port.onDisconnect.addListener((disconnectedPort) => {
-        const errMsg =
+    helloWatchdogTimer = setTimeout(() => {
+        if (port === currentPort && !portHelloAcked) {
+            state.connected = false;
+            state.connectorInfo = null;
+            state.connectionError = bgT("disconnected");
+            broadcastState();
+        }
+    }, 2500);
+
+    currentPort.onMessage.addListener(handleNativeMessage);
+    currentPort.onDisconnect.addListener((disconnectedPort) => {
+        if (helloWatchdogTimer) {
+            clearTimeout(helloWatchdogTimer);
+            helloWatchdogTimer = null;
+        }
+        const rawErr =
             disconnectedPort?.error?.message ||
             browser.runtime.lastError?.message ||
-            bgT("disconnected");
+            "";
+        const errMsg = rawErr || bgT("disconnected");
         const wasSelfUpdating = state.busyAction === "self-update";
-        port = null;
+        const failedHandshake = !portHelloAcked;
+
+        if (port === currentPort) {
+            port = null;
+        }
+        portHelloAcked = false;
         state.connected = false;
 
         let hadActive = false;
@@ -270,8 +298,11 @@ function ensureNativeConnection(settings) {
                 d.error = errMsg;
             }
         }
-        if (!wasSelfUpdating && (hadActive || !state.connectorInfo)) {
+        if (!wasSelfUpdating && (failedHandshake || hadActive || Boolean(rawErr))) {
             state.connectionError = errMsg;
+            if (failedHandshake) {
+                state.connectorInfo = null;
+            }
         }
         if (pendingDiagnosticsResolver) {
             pendingDiagnosticsResolver({ error: errMsg });
@@ -283,16 +314,23 @@ function ensureNativeConnection(settings) {
     });
 
     try {
-        port.postMessage({ type: "hello", ytdlpPath: settings.ytdlpPath });
+        currentPort.postMessage({ type: "hello", ytdlpPath: settings.ytdlpPath });
         if (settings.autoUpdateYtdlp && !didCheckUpdateThisSession) {
             didCheckUpdateThisSession = true;
-            port.postMessage({ type: "check_update", ytdlpPath: settings.ytdlpPath, force: false });
+            currentPort.postMessage({ type: "check_update", ytdlpPath: settings.ytdlpPath, force: false });
         }
         if (!didCheckConnectorUpdateThisSession) {
             didCheckConnectorUpdateThisSession = true;
-            port.postMessage({ type: "check_connector_update" });
+            currentPort.postMessage({ type: "check_connector_update" });
         }
     } catch (err) {
+        if (helloWatchdogTimer) {
+            clearTimeout(helloWatchdogTimer);
+            helloWatchdogTimer = null;
+        }
+        port = null;
+        state.connected = false;
+        state.connectorInfo = null;
         state.connectionError = err?.message || bgT("disconnected");
         broadcastState();
         return false;
@@ -304,6 +342,11 @@ function ensureNativeConnection(settings) {
 function handleNativeMessage(msg) {
     switch (msg.type) {
         case "hello_ack": {
+            portHelloAcked = true;
+            if (helloWatchdogTimer) {
+                clearTimeout(helloWatchdogTimer);
+                helloWatchdogTimer = null;
+            }
             state.connected = true;
             state.connectionError = null;
             state.busyAction = null;

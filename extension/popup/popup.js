@@ -23,6 +23,8 @@ let toastTimer = null;
 let platformInfo = { os: 'linux', arch: 'x86-64' };
 let currentSettings = {};
 const shownExistsToasts = new Set();
+let translationsReady = false;
+let pendingState = null;
 
 function getConnectorDownloadInfo() {
     const os = platformInfo?.os || 'linux';
@@ -517,12 +519,17 @@ optionsBtn.addEventListener('click', () => {
 
 browser.runtime.onMessage.addListener((message) => {
     if (message.type === 'state-update' && message.state) {
-        renderState(message.state);
+        if (!translationsReady) {
+            pendingState = message.state;
+        } else {
+            renderState(message.state);
+        }
     }
 });
 
 async function init() {
     await loadTranslations();
+    translationsReady = true;
 
     try {
         platformInfo = await browser.runtime.getPlatformInfo();
@@ -553,8 +560,10 @@ async function init() {
             setActivePreset(res.settings.defaultPreset);
         }
     }
-    if (res?.state) {
-        renderState(res.state);
+    const initialState = pendingState || res?.state;
+    pendingState = null;
+    if (initialState) {
+        renderState(initialState);
     }
 }
 
