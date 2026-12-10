@@ -48,6 +48,28 @@ jobs:
       - name: Build Firefox & Chromium extensions + static native connectors
         run: bun run build
 
+      - name: Sign Firefox XPI via AMO (unlisted, when secrets are set)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+        run: |
+          if [ -n "$WEB_EXT_API_KEY" ] && [ -n "$WEB_EXT_API_SECRET" ]; then
+            mkdir -p dist/signed
+            bunx web-ext sign \
+              --channel=unlisted \
+              --source-dir extension \
+              --artifacts-dir dist/signed \
+              --api-key "$WEB_EXT_API_KEY" \
+              --api-secret "$WEB_EXT_API_SECRET"
+            SIGNED_XPI=$(ls dist/signed/*.xpi | head -n 1)
+            TARGET_XPI=$(ls dist/yt-dlp_downloader-firefox-*.xpi | head -n 1)
+            cp "$SIGNED_XPI" "$TARGET_XPI"
+            echo "Replaced $TARGET_XPI with AMO-signed $SIGNED_XPI"
+          else
+            echo "Skipping AMO signing (WEB_EXT_API_KEY / WEB_EXT_API_SECRET not configured)."
+          fi
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
