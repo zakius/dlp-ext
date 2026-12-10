@@ -185,6 +185,36 @@ func runNativeHost() {
 				}
 			}()
 
+		case "update_chromium_ext":
+			targetDir := msg.Path
+			go func() {
+				onProgress := func(tool, stage string, percent int, message string) {
+					_ = proto.Send(map[string]any{
+						"type":    "setup_progress",
+						"action":  "ext-update",
+						"tool":    tool,
+						"stage":   stage,
+						"percent": percent,
+						"message": message,
+					})
+				}
+				newVer, err := UpdateChromiumExtension(ctx, targetDir, onProgress)
+				if err != nil {
+					_ = proto.Send(map[string]any{
+						"type":    "ext_update_result",
+						"status":  "error",
+						"message": err.Error(),
+					})
+					return
+				}
+				_ = proto.Send(map[string]any{
+					"type":    "ext_update_result",
+					"status":  "updated",
+					"version": newVer,
+					"message": fmt.Sprintf("Extension updated to v%s.", newVer),
+				})
+			}()
+
 		case "setup_tools":
 			ytPath := msg.YtdlpPath
 			rtName := msg.Runtime

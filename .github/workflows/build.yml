@@ -136,8 +136,8 @@ jobs:
 
   deploy-pages:
     name: Deploy GitHub Pages
-    needs: build
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: [build, sign-xpi]
+    if: always() && needs.build.result == 'success' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -145,6 +145,34 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Generate Firefox updates.json from latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node -e '
+            const { execSync } = require("child_process");
+            const fs = require("fs");
+            try {
+              const raw = execSync("gh release view --repo ${{ github.repository }} --json tagName,assets", { encoding: "utf8" });
+              const rel = JSON.parse(raw);
+              const ver = rel.tagName.replace(/^v/, "");
+              const xpi = (rel.assets || []).find(a => a.name.endsWith(".xpi"));
+              if (xpi) {
+                const updates = {
+                  addons: {
+                    "ytdlp-downloader@example.com": {
+                      updates: [{ version: ver, update_link: xpi.url }]
+                    }
+                  }
+                };
+                fs.writeFileSync("docs/updates.json", JSON.stringify(updates, null, 2) + "\n");
+                console.log("Generated docs/updates.json for v" + ver);
+              }
+            } catch (e) {
+              console.log("Skipping updates.json generation:", e.message);
+            }
+          '
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

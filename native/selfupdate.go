@@ -1,11 +1,14 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,6 +29,8 @@ type ConnectorUpdateInfo struct {
 	AssetName      string `json:"assetName,omitempty"`
 	AssetURL       string `json:"assetUrl,omitempty"`
 	ChecksumsURL   string `json:"checksumsUrl,omitempty"`
+	ChromiumZipURL string `json:"chromiumZipUrl,omitempty"`
+	FirefoxXpiURL  string `json:"firefoxXpiUrl,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
 
@@ -140,6 +145,12 @@ func CheckConnectorUpdate(ctx context.Context) ConnectorUpdateInfo {
 		if a.Name == "SHA256SUMS" || a.Name == "checksums.txt" {
 			info.ChecksumsURL = a.BrowserDownloadURL
 		}
+		if strings.Contains(a.Name, "chromium") && strings.HasSuffix(a.Name, ".zip") {
+			info.ChromiumZipURL = a.BrowserDownloadURL
+		}
+		if strings.HasSuffix(a.Name, ".xpi") {
+			info.FirefoxXpiURL = a.BrowserDownloadURL
+		}
 	}
 
 	if latest != "" && compareSemver(latest, ConnectorVersion) > 0 && info.AssetURL != "" {
@@ -221,4 +232,86 @@ func cleanupOldBinary() {
 		return
 	}
 	_ = os.Remove(exePath + ".old")
+}
+
+// UpdateChromiumExtension downloads the latest Chromium extension zip and extracts it
+// into an existing unpacked extension folder (verified to contain our manifest.json).
+func UpdateChromiumExtension(ctx context.Context, targetDir string, onProgress ProgressCallback) (string, error) {
+	dir := expandTilde(strings.TrimSpace(targetDir))
+	if dir == "" {
+		return "", fmt.Errorf("unpacked extension folder is not configured")
+	}
+
+	// Safety check: refuse to overwrite any directory that does not already hold our manifest.json.
+	existingManifestPath := filepath.Join(dir, "manifest.json")
+	rawManifest, err := os.ReadFile(existingManifestPath)
+	if err != nil {
+		return "", fmt.Errorf("selected folder does not contain manifest.json (%s)", dir)
+	}
+	var m struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(rawManifest, &m); err != nil || !strings.Contains(strings.ToLower(m.Name), "yt-dlp") {
+		return "", fmt.Errorf("safety check failed: %s does not look like the yt-dlp Downloader extension folder", dir)
+	}
+
+	info := CheckConnectorUpdate(ctx)
+	if info.Error != "" {
+		return "", fmt.Errorf("check release: %s", info.Error)
+	}
+	if info.ChromiumZipURL == "" {
+		return "", fmt.Errorf("latest release has no Chromium .zip asset")
+	}
+
+	zipData, err := httpDownloadBytesWithProgress(ctx, info.ChromiumZipURL, 16<<20, "extension", onProgress)
+	if err != nil {
+		return "", fmt.Errorf("download extension zip: %w", err)
+	}
+
+	if onProgress != nil {
+		onProgress("extension", "extracting", 95, "Extracting extension...")
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil {
+		return "", fmt.Errorf("invalid extension zip: %w", err)
+	}
+
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	prefix := absDir + string(os.PathSeparator)
+
+	for _, f := range zr.File {
+		dest := filepath.Join(absDir, f.Name)
+		cleanDest := filepath.Clean(dest)
+		if !strings.HasPrefix(cleanDest, prefix) {
+			return "", fmt.Errorf("zip entry escapes target directory: %s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(cleanDest, 0o755); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(cleanDest), 0o755); err != nil {
+			return "", err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(cleanDest, data, 0o644); err != nil {
+			return "", err
+		}
+	}
+
+	LogInfo("Updated unpacked Chromium extension in %s to v%s", absDir, info.LatestVersion)
+	return info.LatestVersion, nil
 }

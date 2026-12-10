@@ -20,6 +20,7 @@ let selectedPreset = 'best';
 let currentTabUrl = '';
 let toastTimer = null;
 let platformInfo = { os: 'linux', arch: 'x86-64' };
+let currentSettings = {};
 
 function getConnectorDownloadInfo() {
     const os = platformInfo?.os || 'linux';
@@ -189,6 +190,41 @@ function renderBanner(state) {
             state.busyProgress
         );
         return;
+    }
+
+    if (state.extensionUpdate?.available) {
+        const isChromium = browser.runtime.getURL('').startsWith('chrome-extension://');
+        const hasExtDir = Boolean(currentSettings?.chromiumExtDir?.trim());
+        const dlUrl = isChromium
+            ? (state.extensionUpdate.chromiumZipUrl || state.extensionUpdate.releaseUrl)
+            : (state.extensionUpdate.firefoxXpiUrl || state.extensionUpdate.releaseUrl);
+
+        if (isChromium && hasExtDir) {
+            setBanner(
+                'warn',
+                t('extensionUpdateAvailable', {
+                    latest: state.extensionUpdate.latestVersion,
+                    current: state.extensionUpdate.currentVersion,
+                }),
+                state.busyAction === 'ext-update' ? t('updatingExtension') : t('updateExtensionBtn'),
+                () => browser.runtime.sendMessage({ type: 'update-chromium-ext' }),
+                state.busyAction === 'ext-update',
+                state.busyProgress
+            );
+            return;
+        }
+        if (dlUrl) {
+            setBanner(
+                'warn',
+                t('extensionUpdateAvailable', {
+                    latest: state.extensionUpdate.latestVersion,
+                    current: state.extensionUpdate.currentVersion,
+                }),
+                t('downloadExtensionBtn'),
+                () => browser.tabs.create({ url: dlUrl })
+            );
+            return;
+        }
     }
 
     const tools = state.connectorInfo?.tools;
@@ -423,8 +459,11 @@ async function init() {
     }
 
     const res = await browser.runtime.sendMessage({ type: 'get-state' });
-    if (res?.settings?.defaultPreset) {
-        setActivePreset(res.settings.defaultPreset);
+    if (res?.settings) {
+        currentSettings = res.settings;
+        if (res.settings.defaultPreset) {
+            setActivePreset(res.settings.defaultPreset);
+        }
     }
     if (res?.state) {
         renderState(res.state);

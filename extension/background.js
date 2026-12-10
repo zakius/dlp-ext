@@ -9,6 +9,7 @@ const MAX_HISTORY_ITEMS = 25;
 const DEFAULT_SETTINGS = {
     ytdlpPath: "yt-dlp",
     downloadDir: "",
+    chromiumExtDir: "",
     defaultPreset: "best",
     ytdlpArgs: "",
     notificationsEnabled: true,
@@ -80,6 +81,7 @@ let state = {
     connectorOutdated: false,
     minConnectorVersion: MIN_CONNECTOR_VERSION,
     connectorUpdate: null,
+    extensionUpdate: null,
     updateStatus: null,
     busyAction: null, // "self-update" | "setup-tools" | null
     busyProgress: null, // { action, tool, stage, percent, message }
@@ -295,6 +297,19 @@ function handleNativeMessage(msg) {
 
         case "connector_update_info": {
             state.connectorUpdate = msg.info || null;
+            const extVer = browser.runtime.getManifest?.()?.version || "0.0.0";
+            if (msg.info?.latestVersion && compareSemver(msg.info.latestVersion, extVer) > 0) {
+                state.extensionUpdate = {
+                    available: true,
+                    currentVersion: extVer,
+                    latestVersion: msg.info.latestVersion,
+                    chromiumZipUrl: msg.info.chromiumZipUrl || "",
+                    firefoxXpiUrl: msg.info.firefoxXpiUrl || "",
+                    releaseUrl: msg.info.releaseUrl || "",
+                };
+            } else {
+                state.extensionUpdate = null;
+            }
             if (msg.info?.available && msg.info?.latestVersion) {
                 maybeNotify(
                     bgT("notifConnectorUpdate"),
@@ -302,6 +317,28 @@ function handleNativeMessage(msg) {
                 );
             }
             updateBadge();
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "ext_update_result": {
+            state.busyAction = null;
+            state.busyProgress = null;
+            state.updateStatus = {
+                status: msg.status,
+                message: msg.message,
+                at: Date.now(),
+            };
+            if (msg.status === "updated") {
+                state.extensionUpdate = null;
+                persistSessionState();
+                broadcastState();
+                setTimeout(() => {
+                    browser.runtime.reload();
+                }, 400);
+                break;
+            }
             persistSessionState();
             broadcastState();
             break;
@@ -630,6 +667,16 @@ async function handleRuntimeMessage(message) {
                     state.busyAction = "self-update";
                     broadcastState();
                     port.postMessage({ type: "self_update" });
+                }
+                return { ok: true };
+            }
+
+            case "update-chromium-ext": {
+                const settings = await getSettings();
+                if (ensureNativeConnection(settings)) {
+                    state.busyAction = "ext-update";
+                    broadcastState();
+                    port.postMessage({ type: "update_chromium_ext", path: settings.chromiumExtDir || "" });
                 }
                 return { ok: true };
             }

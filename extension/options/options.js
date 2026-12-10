@@ -6,6 +6,8 @@ import { loadTranslations, t } from '../popup/i18n.js';
 
 const ytdlpPathInput = document.getElementById('ytdlp-path');
 const downloadDirInput = document.getElementById('download-dir');
+const chromiumExtDirGroup = document.getElementById('chromium-ext-dir-group');
+const chromiumExtDirInput = document.getElementById('chromium-ext-dir');
 const defaultPresetSelect = document.getElementById('default-preset');
 const ytdlpArgsInput = document.getElementById('ytdlp-args');
 const notificationsCheckbox = document.getElementById('notifications-enabled');
@@ -19,6 +21,7 @@ const doctorOutput = document.getElementById('doctor-output');
 const DEFAULTS = {
     ytdlpPath: 'yt-dlp',
     downloadDir: '',
+    chromiumExtDir: '',
     defaultPreset: 'best',
     ytdlpArgs: '',
     notificationsEnabled: true,
@@ -40,6 +43,7 @@ async function loadOptions() {
     const result = await browser.storage.local.get(DEFAULTS);
     ytdlpPathInput.value = result.ytdlpPath;
     downloadDirInput.value = result.downloadDir;
+    chromiumExtDirInput.value = result.chromiumExtDir || '';
     defaultPresetSelect.value = result.defaultPreset;
     ytdlpArgsInput.value = result.ytdlpArgs;
     notificationsCheckbox.checked = Boolean(result.notificationsEnabled);
@@ -51,6 +55,7 @@ async function saveOptions(e) {
     await browser.storage.local.set({
         ytdlpPath: ytdlpPathInput.value.trim() || 'yt-dlp',
         downloadDir: downloadDirInput.value.trim(),
+        chromiumExtDir: chromiumExtDirInput.value.trim(),
         defaultPreset: defaultPresetSelect.value || 'best',
         ytdlpArgs: ytdlpArgsInput.value.trim(),
         notificationsEnabled: notificationsCheckbox.checked,
@@ -87,6 +92,9 @@ resetBtn.addEventListener('click', resetOptions);
 
 async function init() {
     await loadTranslations();
+    if (browser.runtime.getURL('').startsWith('chrome-extension://')) {
+        chromiumExtDirGroup.hidden = false;
+    }
     await loadOptions();
 }
 
