@@ -69,7 +69,8 @@ jobs:
             execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--pattern', xpiAsset.name, '--output', currentPath, '--clobber']);
             const listing = execFileSync('unzip', ['-Z1', currentPath], { encoding: 'utf8' });
             if (listing.split('\n').includes('META-INF/mozilla.rsa')) {
-              console.log(`Release ${tag} (${xpiAsset.name}) is already AMO-signed.`);
+              console.log(`Release ${tag} (${xpiAsset.name}) is already AMO-signed. Disabling poller.`);
+              execFileSync('gh', ['workflow', 'disable', 'amo-poll.yml', '--repo', repo], { stdio: 'inherit' });
               return;
             }
 
@@ -122,7 +123,8 @@ jobs:
             fs.copyFileSync(signedPath, uploadPath);
 
             execFileSync('gh', ['release', 'upload', tag, uploadPath, '--repo', repo, '--clobber'], { stdio: 'inherit' });
-            console.log(`Successfully replaced ${xpiAsset.name} on release ${tag} with AMO-signed build!`);
+            console.log(`Successfully replaced ${xpiAsset.name} on release ${tag} with AMO-signed build! Disabling poller.`);
+            execFileSync('gh', ['workflow', 'disable', 'amo-poll.yml', '--repo', repo], { stdio: 'inherit' });
           }
 
           main().catch((err) => {

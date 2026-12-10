@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
   pages: write
   id-token: write
 
@@ -111,22 +112,27 @@ jobs:
           fi
 
           mkdir -p dist/signed
-          npx web-ext sign \
+          if npx web-ext sign \
             --channel=unlisted \
             --approval-timeout=600000 \
             --source-dir extension \
             --artifacts-dir dist/signed \
             --api-key "$WEB_EXT_API_KEY" \
-            --api-secret "$WEB_EXT_API_SECRET"
+            --api-secret "$WEB_EXT_API_SECRET"; then
+            SIGNED_XPI=$(ls dist/signed/*.xpi | head -n 1)
+            TARGET_XPI=$(ls dist/yt-dlp_downloader-firefox-*.xpi | head -n 1)
+            cp "$SIGNED_XPI" "$TARGET_XPI"
 
-          SIGNED_XPI=$(ls dist/signed/*.xpi | head -n 1)
-          TARGET_XPI=$(ls dist/yt-dlp_downloader-firefox-*.xpi | head -n 1)
-          cp "$SIGNED_XPI" "$TARGET_XPI"
-
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            gh release upload "$TAG" "$TARGET_XPI" --clobber
-            echo "Uploaded AMO-signed $TARGET_XPI to release $TAG"
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+              gh release upload "$TAG" "$TARGET_XPI" --clobber
+              echo "Uploaded AMO-signed $TARGET_XPI to release $TAG"
+            fi
+            gh workflow disable amo-poll.yml --repo "$GITHUB_REPOSITORY" || true
+          else
+            echo "AMO signing did not complete immediately; enabling amo-poll.yml to poll until approved."
+            gh workflow enable amo-poll.yml --repo "$GITHUB_REPOSITORY" || true
+            exit 1
           fi
 
       - name: Upload signed XPI artifact
