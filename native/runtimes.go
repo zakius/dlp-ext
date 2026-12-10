@@ -288,7 +288,7 @@ func SetupDependencies(ctx context.Context, ytdlpPath string, runtimeName string
 // UpdateAllTools updates yt-dlp and any managed JS runtime (e.g. Deno).
 func UpdateAllTools(ctx context.Context, ytdlpPath string, force bool) UpdateResult {
 	if !force && checkedUpdateRecently() {
-		return UpdateResult{Status: "skipped", Message: "Checked for updates within the last 24 hours."}
+		return UpdateResult{Status: "skipped", Code: "checked_recently", Message: "Checked for updates within the last 24 hours."}
 	}
 
 	ytRes := UpdateYtdlp(ctx, ytdlpPath, true)
@@ -306,9 +306,9 @@ func UpdateAllTools(ctx context.Context, ytdlpPath string, force bool) UpdateRes
 		}
 	}
 
-	status := ytRes.Status
 	return UpdateResult{
-		Status:  status,
+		Status:  ytRes.Status,
+		Code:    ytRes.Code,
 		Message: strings.Join(notes, " "),
 	}
 }

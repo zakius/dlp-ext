@@ -128,6 +128,7 @@ func runNativeHost() {
 				_ = proto.Send(map[string]any{
 					"type":    "update_status",
 					"status":  res.Status,
+					"code":    res.Code,
 					"message": res.Message,
 				})
 			}()
@@ -346,17 +347,17 @@ func runInteractiveInstall(chromeID string, withDeps bool, rtName string, useGUI
 	}
 
 	guiProg.Close()
-	fmt.Println("\n✓ All done! Please restart Firefox/Chrome if it was already open.")
+	fmt.Println("\n✓ All done! If the extension doesn't connect right away, you may need to restart your browser.")
 
 	if useGUI {
 		var msg string
 		if pl {
-			msg = fmt.Sprintf("Instalacja zakończona pomyślnie (v%s)!\n\nZrestartuj przeglądarkę (Firefox / Chrome), jeśli była otwarta.", ConnectorVersion)
+			msg = fmt.Sprintf("Instalacja zakończona pomyślnie (v%s)!\n\nJeśli wtyczka nie połączy się od razu, może być konieczny restart przeglądarki.", ConnectorVersion)
 			if depWarn != nil {
 				msg += fmt.Sprintf("\n\nUwaga: nie udało się pobrać wszystkich narzędzi (%v). Możesz dokończyć to z poziomu wtyczki.", depWarn)
 			}
 		} else {
-			msg = fmt.Sprintf("Installation completed successfully (v%s)!\n\nPlease restart your browser (Firefox / Chrome) if it was already open.", ConnectorVersion)
+			msg = fmt.Sprintf("Installation completed successfully (v%s)!\n\nIf the extension doesn't connect right away, you may need to restart your browser.", ConnectorVersion)
 			if depWarn != nil {
 				msg += fmt.Sprintf("\n\nNote: some dependencies could not be downloaded (%v). You can finish setup from the extension popup.", depWarn)
 			}

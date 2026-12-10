@@ -77,10 +77,19 @@ function setBanner(level, text, actionLabel = null, onAction = null, busy = fals
     bannerEl.appendChild(msg);
 
     if (busy && progress) {
-        if (progress.message) {
-            const pText = document.createElement('div');
-            pText.className = 'banner-code';
+        const pText = document.createElement('div');
+        pText.className = 'banner-code';
+        if (progress.stage === 'downloading' && progress.tool) {
+            pText.textContent = t('stageDownloading', {
+                tool: progress.tool,
+                percent: Math.round(progress.percent || 0),
+            });
+        } else if (progress.stage === 'extracting' && progress.tool) {
+            pText.textContent = t('stageExtracting', { tool: progress.tool });
+        } else if (progress.message) {
             pText.textContent = progress.message;
+        }
+        if (pText.textContent) {
             bannerEl.appendChild(pText);
         }
         const track = document.createElement('div');
@@ -319,11 +328,20 @@ function renderDownloads(downloads) {
     }
 }
 
+function formatUpdateToast(updateStatus) {
+    if (updateStatus.code) {
+        const key = `updateCode_${updateStatus.code}`;
+        const translated = t(key);
+        if (translated !== key) return translated;
+    }
+    return updateStatus.message;
+}
+
 function renderState(state) {
     renderBanner(state);
     renderDownloads(state.downloads);
     if (state.updateStatus && Date.now() - state.updateStatus.at < 8000) {
-        showToast(state.updateStatus.message);
+        showToast(formatUpdateToast(state.updateStatus));
     }
 }
 

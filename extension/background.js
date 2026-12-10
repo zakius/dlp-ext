@@ -424,6 +424,7 @@ function handleNativeMessage(msg) {
         case "update_status": {
             state.updateStatus = {
                 status: msg.status,
+                code: msg.code || "",
                 message: msg.message,
                 at: Date.now(),
             };

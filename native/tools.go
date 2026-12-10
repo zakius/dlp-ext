@@ -29,6 +29,7 @@ type ToolsStatus struct {
 
 type UpdateResult struct {
 	Status  string `json:"status"` // "up_to_date" | "updated" | "skipped" | "error"
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 }
 
@@ -269,7 +270,7 @@ func checkedUpdateRecently() bool {
 // Package-manager-managed installs are treated as "skipped" rather than an error.
 func UpdateYtdlp(ctx context.Context, ytdlpPath string, force bool) UpdateResult {
 	if !force && checkedUpdateRecently() {
-		return UpdateResult{Status: "skipped", Message: "Checked for updates within the last 24 hours."}
+		return UpdateResult{Status: "skipped", Code: "checked_recently", Message: "Checked for updates within the last 24 hours."}
 	}
 
 	ytBin := strings.TrimSpace(ytdlpPath)
@@ -280,6 +281,7 @@ func UpdateYtdlp(ctx context.Context, ytdlpPath string, force bool) UpdateResult
 	if !ok {
 		return UpdateResult{
 			Status:  "error",
+			Code:    "ytdlp_not_found",
 			Message: fmt.Sprintf("yt-dlp not found (%s). Check Options or install yt-dlp.", ytBin),
 		}
 	}
@@ -305,6 +307,7 @@ func UpdateYtdlp(ctx context.Context, ytdlpPath string, force bool) UpdateResult
 		touchLastUpdate()
 		return UpdateResult{
 			Status:  "skipped",
+			Code:    "ytdlp_pkg_managed",
 			Message: "yt-dlp is managed by your package manager; update it via your package manager.",
 		}
 	}
@@ -313,16 +316,17 @@ func UpdateYtdlp(ctx context.Context, ytdlpPath string, force bool) UpdateResult
 		LogWarn("yt-dlp --update failed: %v | output: %s", err, combined)
 		return UpdateResult{
 			Status:  "error",
+			Code:    "ytdlp_update_failed",
 			Message: fmt.Sprintf("yt-dlp update failed: %s", strings.TrimSpace(stderr.String())),
 		}
 	}
 
 	touchLastUpdate()
 	if strings.Contains(lower, "up to date") || strings.Contains(lower, "up-to-date") {
-		return UpdateResult{Status: "up_to_date", Message: "yt-dlp is already up to date."}
+		return UpdateResult{Status: "up_to_date", Code: "ytdlp_up_to_date", Message: "yt-dlp is already up to date."}
 	}
 	LogInfo("yt-dlp updated: %s", combined)
-	return UpdateResult{Status: "updated", Message: "yt-dlp updated successfully."}
+	return UpdateResult{Status: "updated", Code: "ytdlp_updated", Message: "yt-dlp updated successfully."}
 }
 
 func FormatDoctorReport(ctx context.Context, ytdlpPath string) string {

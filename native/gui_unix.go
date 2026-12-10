@@ -12,8 +12,9 @@ import (
 )
 
 func isPolishLocale() bool {
-	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		if strings.HasPrefix(strings.ToLower(os.Getenv(k)), "pl") {
+	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"} {
+		v := strings.ToLower(os.Getenv(k))
+		if strings.HasPrefix(v, "pl") {
 			return true
 		}
 	}
