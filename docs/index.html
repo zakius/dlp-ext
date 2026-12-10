@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>yt-dlp Downloader — Instalacja / Install</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #273449;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --success: #22c55e;
+      --warn: #f59e0b;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --surface-2: #f1f5f9;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --success: #16a34a;
+        --warn: #d97706;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 20px;
+      color: #fff;
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .lang-toggle {
+      display: flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 3px;
+    }
+    .lang-btn {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .pill {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .pill strong { color: var(--text); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      margin-bottom: 18px;
+    }
+    .step-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .step-num {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    h2 {
+      margin: 0;
+      font-size: 18px;
+    }
+    p {
+      margin: 6px 0 14px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 9px;
+      font-weight: 600;
+      font-size: 14px;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      transition: transform 0.08s ease, background 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .code-box {
+      margin-top: 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      word-break: break-all;
+    }
+    .copy-btn {
+      flex-shrink: 0;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); }
+    details {
+      margin-top: 14px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+    }
+    ul {
+      margin: 8px 0 0;
+      padding-left: 20px;
+    }
+    li { margin: 4px 0; }
+    a { color: var(--accent); }
+    footer {
+      margin-top: 32px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">↓</div>
+        <div>
+          <h1 data-i18n="title">yt-dlp Downloader</h1>
+          <div class="subtitle" data-i18n="subtitle">Pobieranie wideo prosto z przeglądarki</div>
+        </div>
+      </div>
+      <div class="lang-toggle" role="group" aria-label="Language">
+        <button class="lang-btn" data-lang="pl">PL</button>
+        <button class="lang-btn" data-lang="en">EN</button>
+      </div>
+    </header>
+
+    <div class="pill-row">
+      <div class="pill"><span data-i18n="versionLabel">Wersja</span>: <strong id="release-version">latest</strong></div>
+      <div class="pill"><span data-i18n="detectedSystem">Wykryto</span>: <strong id="detected-info">...</strong></div>
+    </div>
+
+    <section class="card">
+      <div class="step-head">
+        <div class="step-num">1</div>
+        <h2 data-i18n="step1Title">Zainstaluj wtyczkę w przeglądarce</h2>
+      </div>
+      <p data-i18n="step1Desc">Wybierz swoją przeglądarkę. Dla Firefoksa wystarczy kliknąć pobrany plik .xpi. Dla Chrome/Edge rozpakuj archiwum .zip i użyj „Załaduj rozpakowane” w trybie programisty.</p>
+      <div class="btn-row">
+        <a id="btn-firefox" class="btn primary" href="#">Firefox (.xpi)</a>
+        <a id="btn-chromium" class="btn" href="#">Chrome / Edge / Brave (.zip)</a>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="step-head">
+        <div class="step-num">2</div>
+        <h2 data-i18n="step2Title">Zainstaluj konektor natywny</h2>
+      </div>
+      <p data-i18n="step2Desc">Konektor to pojedynczy program bez zależności, który uruchamia yt-dlp na Twoim komputerze i automatycznie pobiera potrzebne narzędzia (yt-dlp + Deno).</p>
+      <div class="btn-row">
+        <a id="btn-connector-primary" class="btn primary" href="#">...</a>
+      </div>
+      <div class="code-box">
+        <code id="install-cmd">...</code>
+        <button id="copy-cmd-btn" class="copy-btn" data-i18n="copy">Kopiuj</button>
+      </div>
+      <details>
+        <summary data-i18n="allDownloads">Wszystkie platformy (Linux / Windows / macOS)</summary>
+        <ul id="all-assets"></ul>
+      </details>
+    </section>
+
+    <section class="card">
+      <div class="step-head">
+        <div class="step-num">✓</div>
+        <h2 data-i18n="step3Title">Gotowe!</h2>
+      </div>
+      <p data-i18n="step3Desc">Zrestartuj przeglądarkę po instalacji. Kliknij ikonę wtyczki na stronie z filmem (lub kliknij prawym przyciskiem dowolny link) i wybierz jakość. Aktualizacje konektora oraz yt-dlp można uruchamiać jednym kliknięciem z poziomu wtyczki.</p>
+    </section>
+
+    <footer>
+      <a href="https://github.com/zakius/dlp-ext" target="_blank" rel="noopener">GitHub</a>
+      ·
+      <a id="releases-link" href="https://github.com/zakius/dlp-ext/releases/latest" target="_blank" rel="noopener" data-i18n="releaseNotes">Wszystkie wydania</a>
+    </footer>
+  </div>
+
+  <script>
+    const REPO = 'zakius/dlp-ext';
+    const FALLBACK_BASE = `https://github.com/${REPO}/releases/latest/download`;
+
+    const I18N = {
+      pl: {
+        title: 'Pobieracz yt-dlp',
+        subtitle: 'Pobieranie wideo prosto z przeglądarki (Firefox i Chromium)',
+        versionLabel: 'Wersja',
+        detectedSystem: 'Wykryto',
+        step1Title: 'Zainstaluj wtyczkę w przeglądarce',
+        step1Desc: 'Wybierz swoją przeglądarkę. Dla Firefoksa otwórz plik .xpi (about:addons). Dla Chrome / Edge / Brave rozpakuj plik .zip i w chrome://extensions włącz „Tryb programisty” → „Załaduj rozpakowane”.',
+        step2Title: 'Zainstaluj konektor natywny',
+        step2Desc: 'Konektor to pojedynczy program bez zależności. Uruchom poniższe polecenie po pobraniu — zainstaluje konektor oraz brakujące narzędzia (yt-dlp i Deno).',
+        downloadFor: 'Pobierz konektor dla',
+        copy: 'Kopiuj',
+        copied: 'Skopiowano!',
+        allDownloads: 'Wszystkie pliki (Linux / Windows / macOS)',
+        step3Title: 'Gotowe!',
+        step3Desc: 'Zrestartuj przeglądarkę po instalacji. Kliknij ikonę wtyczki na stronie z filmem lub kliknij prawym przyciskiem link. Wtyczka sama powiadomi o aktualizacjach konektora i yt-dlp.',
+        releaseNotes: 'Wszystkie wydania',
+      },
+      en: {
+        title: 'yt-dlp Downloader',
+        subtitle: 'Download media directly from your browser (Firefox & Chromium)',
+        versionLabel: 'Version',
+        detectedSystem: 'Detected',
+        step1Title: 'Install the browser extension',
+        step1Desc: 'Pick your browser. For Firefox, open the .xpi file via about:addons. For Chrome / Edge / Brave, unzip the .zip file and use Developer Mode → Load unpacked in chrome://extensions.',
+        step2Title: 'Install the native connector',
+        step2Desc: 'A single zero-dependency static binary. Run the command below after downloading — it registers the connector and installs missing tools (yt-dlp & Deno) automatically.',
+        downloadFor: 'Download connector for',
+        copy: 'Copy',
+        copied: 'Copied!',
+        allDownloads: 'All platforms (Linux / Windows / macOS)',
+        step3Title: 'All set!',
+        step3Desc: 'Restart your browser after installing. Click the toolbar icon on any media page or right-click any link. The extension handles connector and yt-dlp updates in one click.',
+        releaseNotes: 'All releases',
+      },
+    };
+
+    function detectEnv() {
+      const ua = navigator.userAgent.toLowerCase();
+      const plat = (navigator.platform || '').toLowerCase();
+      const isFirefox = ua.includes('firefox');
+      let os = 'linux';
+      if (ua.includes('windows') || plat.includes('win')) os = 'windows';
+      else if (ua.includes('mac') || plat.includes('mac')) os = 'macos';
+      const isArm = ua.includes('arm64') || ua.includes('aarch64');
+
+      let asset = 'ytdlp_connector_linux_amd64';
+      let label = 'Linux x64';
+      let cmd = `chmod +x ${asset} && ./${asset} install --with-deps`;
+
+      if (os === 'windows') {
+        asset = 'ytdlp_connector_windows_amd64.exe';
+        label = 'Windows x64';
+        cmd = `.\\${asset} install --with-deps`;
+      } else if (os === 'macos') {
+        asset = isArm ? 'ytdlp_connector_macos_arm64' : 'ytdlp_connector_macos_amd64';
+        label = isArm ? 'macOS Apple Silicon' : 'macOS Intel';
+        cmd = `chmod +x ${asset} && ./${asset} install --with-deps`;
+      } else if (isArm) {
+        asset = 'ytdlp_connector_linux_arm64';
+        label = 'Linux ARM64';
+        cmd = `chmod +x ${asset} && ./${asset} install --with-deps`;
+      }
+
+      return { os, isArm, isFirefox, asset, label, cmd };
+    }
+
+    const env = detectEnv();
+    let currentLang = (navigator.language || 'pl').toLowerCase().startsWith('pl') ? 'pl' : 'en';
+    let releaseData = null;
+
+    function t(key) {
+      return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+    }
+
+    function applyLang(lang) {
+      currentLang = lang;
+      document.documentElement.lang = lang;
+      document.querySelectorAll('.lang-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.lang === lang);
+      });
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        el.textContent = t(el.dataset.i18n);
+      });
+      document.getElementById('btn-connector-primary').textContent = `${t('downloadFor')} ${env.label}`;
+      document.getElementById('detected-info').textContent = `${env.label} · ${env.isFirefox ? 'Firefox' : 'Chromium'}`;
+    }
+
+    document.querySelectorAll('.lang-btn').forEach((btn) => {
+      btn.addEventListener('click', () => applyLang(btn.dataset.lang));
+    });
+
+    if (!env.isFirefox) {
+      document.getElementById('btn-firefox').classList.remove('primary');
+      document.getElementById('btn-chromium').classList.add('primary');
+    }
+
+    document.getElementById('install-cmd').textContent = env.cmd;
+    document.getElementById('copy-cmd-btn').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(env.cmd);
+        const btn = document.getElementById('copy-cmd-btn');
+        btn.textContent = t('copied');
+        setTimeout(() => { btn.textContent = t('copy'); }, 2000);
+      } catch {}
+    });
+
+    function wireLinks(assets, versionTag, htmlUrl) {
+      const findAsset = (pred) => assets.find((a) => pred(a.name));
+      const ff = findAsset((n) => n.endsWith('.xpi'));
+      const ch = findAsset((n) => n.includes('chromium') && n.endsWith('.zip'));
+      const conn = findAsset((n) => n === env.asset);
+
+      document.getElementById('release-version').textContent = versionTag || 'latest';
+      if (htmlUrl) document.getElementById('releases-link').href = htmlUrl;
+
+      document.getElementById('btn-firefox').href = ff ? ff.browser_download_url : `${FALLBACK_BASE}/yt-dlp_downloader-firefox-2.0.0.xpi`;
+      document.getElementById('btn-chromium').href = ch ? ch.browser_download_url : `${FALLBACK_BASE}/yt-dlp_downloader-chromium-2.0.0.zip`;
+      document.getElementById('btn-connector-primary').href = conn ? conn.browser_download_url : `${FALLBACK_BASE}/${env.asset}`;
+
+      const list = document.getElementById('all-assets');
+      list.textContent = '';
+      for (const a of assets) {
+        const li = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = a.browser_download_url;
+        link.textContent = a.name;
+        li.appendChild(link);
+        list.appendChild(li);
+      }
+    }
+
+    applyLang(currentLang);
+
+    fetch(`https://api.github.com/repos/${REPO}/releases/latest`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rel) => {
+        if (rel && Array.isArray(rel.assets)) {
+          releaseData = rel;
+          wireLinks(rel.assets, rel.tag_name, rel.html_url);
+        } else {
+          wireLinks([], 'latest', `https://github.com/${REPO}/releases`);
+        }
+      })
+      .catch(() => {
+        wireLinks([], 'latest', `https://github.com/${REPO}/releases`);
+      });
+  </script>
+</body>
+</html>

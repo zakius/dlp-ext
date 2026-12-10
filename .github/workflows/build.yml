@@ -1,4 +1,4 @@
-name: Build & Release
+name: Build, Release & Pages
 
 on:
   push:
@@ -10,6 +10,12 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -35,7 +41,6 @@ jobs:
 
       - name: Verify extension JS & JSON
         run: |
-          bun --version
           node --check extension/background.js
           node --check extension/popup/popup.js
           node --check extension/popup/i18n.js
@@ -45,30 +50,8 @@ jobs:
       - name: Install build dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build Firefox & Chromium extensions + static native connectors
+      - name: Build Firefox (.xpi), Chromium (.zip) & static native connectors
         run: bun run build
-
-      - name: Sign Firefox XPI via AMO (unlisted, when secrets are set)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        env:
-          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
-          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
-        run: |
-          if [ -n "$WEB_EXT_API_KEY" ] && [ -n "$WEB_EXT_API_SECRET" ]; then
-            mkdir -p dist/signed
-            bunx web-ext sign \
-              --channel=unlisted \
-              --source-dir extension \
-              --artifacts-dir dist/signed \
-              --api-key "$WEB_EXT_API_KEY" \
-              --api-secret "$WEB_EXT_API_SECRET"
-            SIGNED_XPI=$(ls dist/signed/*.xpi | head -n 1)
-            TARGET_XPI=$(ls dist/yt-dlp_downloader-firefox-*.xpi | head -n 1)
-            cp "$SIGNED_XPI" "$TARGET_XPI"
-            echo "Replaced $TARGET_XPI with AMO-signed $SIGNED_XPI"
-          else
-            echo "Skipping AMO signing (WEB_EXT_API_KEY / WEB_EXT_API_SECRET not configured)."
-          fi
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -79,7 +62,7 @@ jobs:
             dist/*.zip
             dist/native/*
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release (non-blocking)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
@@ -88,3 +71,89 @@ jobs:
             dist/*.xpi
             dist/*.zip
             dist/native/*
+
+  sign-xpi:
+    name: Async AMO Unlisted Signing
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Download unsigned build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dlp-ext-dist
+          path: dist
+
+      - name: Install web-ext
+        run: bun install --frozen-lockfile
+
+      - name: Sign Firefox XPI via AMO (unlisted) and update release asset
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+            echo "Skipping AMO signing: WEB_EXT_API_KEY / WEB_EXT_API_SECRET not set."
+            exit 0
+          fi
+
+          mkdir -p dist/signed
+          bunx web-ext sign \
+            --channel=unlisted \
+            --approval-timeout=600000 \
+            --source-dir extension \
+            --artifacts-dir dist/signed \
+            --api-key "$WEB_EXT_API_KEY" \
+            --api-secret "$WEB_EXT_API_SECRET"
+
+          SIGNED_XPI=$(ls dist/signed/*.xpi | head -n 1)
+          TARGET_XPI=$(ls dist/yt-dlp_downloader-firefox-*.xpi | head -n 1)
+          cp "$SIGNED_XPI" "$TARGET_XPI"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            gh release upload "$TAG" "$TARGET_XPI" --clobber
+            echo "Uploaded AMO-signed $TARGET_XPI to release $TAG"
+          fi
+
+      - name: Upload signed XPI artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-signed-xpi
+          path: dist/signed/*.xpi
+          if-no-files-found: ignore
+
+  deploy-pages:
+    name: Deploy GitHub Pages
+    needs: build
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
