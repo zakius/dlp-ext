@@ -356,6 +356,9 @@ function handleNativeMessage(msg) {
                 tools: msg.tools,
             };
             state.connectorOutdated = compareSemver(msg.version, MIN_CONNECTOR_VERSION) < 0;
+            if (state.connectorUpdate?.latestVersion && compareSemver(state.connectorUpdate.latestVersion, msg.version) <= 0) {
+                state.connectorUpdate = null;
+            }
             updateBadge();
             persistSessionState();
             broadcastState();
