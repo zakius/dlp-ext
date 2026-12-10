@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,6 +106,19 @@ type ProgressUpdate struct {
 	Title   string
 }
 
+// unquoteJSONString decodes a JSON-encoded string (e.g. from yt-dlp's %(title)j)
+// into a normal Go UTF-8 string, falling back to trimmed raw text if not JSON.
+func unquoteJSONString(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		var out string
+		if err := json.Unmarshal([]byte(s), &out); err == nil {
+			return strings.TrimSpace(out)
+		}
+	}
+	return s
+}
+
 // ParseProgressLine parses lines emitted by our --progress-template.
 func ParseProgressLine(line string) (ProgressUpdate, bool) {
 	if !strings.HasPrefix(line, progressPrefix) {
@@ -130,7 +144,7 @@ func ParseProgressLine(line string) (ProgressUpdate, bool) {
 
 	cleanField := func(s string) string {
 		s = strings.TrimSpace(s)
-		if s == "NA" || s == "N/A" || s == "Unknown" {
+		if s == "NA" || s == "N/A" || s == "Unknown" || s == "null" {
 			return ""
 		}
 		return s
@@ -140,7 +154,7 @@ func ParseProgressLine(line string) (ProgressUpdate, bool) {
 		Percent: pct,
 		Speed:   cleanField(parts[1]),
 		ETA:     cleanField(parts[2]),
-		Title:   cleanField(parts[3]),
+		Title:   cleanField(unquoteJSONString(parts[3])),
 	}, true
 }
 
@@ -428,9 +442,9 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 		"--newline",
 		"--progress",
 		"--no-colors",
-		"--progress-template", "download:" + progressPrefix + "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.title)s",
-		"--print", "pre_process:" + titlePrefix + "%(title)s",
-		"--print", "after_move:" + filePrefix + "%(filepath)s",
+		"--progress-template", "download:" + progressPrefix + "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.title)j",
+		"--print", "pre_process:" + titlePrefix + "%(title)j",
+		"--print", "after_move:" + filePrefix + "%(filepath)j",
 		"-P", downloadDir,
 	}
 
@@ -556,7 +570,7 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 			if job.cancelled.Load() {
 				continue
 			}
-			line := scanner.Text()
+			line := decodeOSBytes(scanner.Bytes())
 			if prog, ok := ParseProgressLine(line); ok {
 				if prog.Title != "" {
 					lastTitle = prog.Title
@@ -570,11 +584,11 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 					"title":   lastTitle,
 				})
 			} else if strings.HasPrefix(line, titlePrefix) {
-				if t := strings.TrimSpace(line[len(titlePrefix):]); t != "" && t != "NA" {
+				if t := unquoteJSONString(line[len(titlePrefix):]); t != "" && t != "NA" && t != "null" {
 					lastTitle = t
 				}
 			} else if strings.HasPrefix(line, filePrefix) {
-				finalPath = strings.TrimSpace(line[len(filePrefix):])
+				finalPath = unquoteJSONString(line[len(filePrefix):])
 			} else if existingPath, ok := ParseAlreadyDownloaded(line); ok {
 				alreadyExists = true
 				if existingPath != "" {
@@ -606,7 +620,8 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 	}
 
 	if waitErr != nil {
-		errText := stderrBuf.String()
+		errText := decodeOSBytes(stderrBuf.buf.Bytes())
+		errText = strings.TrimSpace(errText)
 		if errText == "" {
 			errText = waitErr.Error()
 		}

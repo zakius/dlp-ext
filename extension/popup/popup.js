@@ -198,36 +198,38 @@ function renderBanner(state) {
 
     if (state.extensionUpdate?.available) {
         const isChromium = browser.runtime.getURL('').startsWith('chrome-extension://');
-        const hasExtDir = Boolean(currentSettings?.chromiumExtDir?.trim());
-        const dlUrl = isChromium
-            ? (state.extensionUpdate.chromiumZipUrl || state.extensionUpdate.releaseUrl)
-            : (state.extensionUpdate.firefoxXpiUrl || state.extensionUpdate.releaseUrl);
+        // Firefox handles extension updates natively via updates.json (about:addons);
+        // opening a raw .xpi download link from GitHub only saves the file without installing it.
+        if (isChromium) {
+            const hasExtDir = Boolean(currentSettings?.chromiumExtDir?.trim());
+            const dlUrl = state.extensionUpdate.chromiumZipUrl || state.extensionUpdate.releaseUrl;
 
-        if (isChromium && hasExtDir) {
-            setBanner(
-                'warn',
-                t('extensionUpdateAvailable', {
-                    latest: state.extensionUpdate.latestVersion,
-                    current: state.extensionUpdate.currentVersion,
-                }),
-                state.busyAction === 'ext-update' ? t('updatingExtension') : t('updateExtensionBtn'),
-                () => browser.runtime.sendMessage({ type: 'update-chromium-ext' }),
-                state.busyAction === 'ext-update',
-                state.busyProgress
-            );
-            return;
-        }
-        if (dlUrl) {
-            setBanner(
-                'warn',
-                t('extensionUpdateAvailable', {
-                    latest: state.extensionUpdate.latestVersion,
-                    current: state.extensionUpdate.currentVersion,
-                }),
-                t('downloadExtensionBtn'),
-                () => browser.tabs.create({ url: dlUrl })
-            );
-            return;
+            if (hasExtDir) {
+                setBanner(
+                    'warn',
+                    t('extensionUpdateAvailable', {
+                        latest: state.extensionUpdate.latestVersion,
+                        current: state.extensionUpdate.currentVersion,
+                    }),
+                    state.busyAction === 'ext-update' ? t('updatingExtension') : t('updateExtensionBtn'),
+                    () => browser.runtime.sendMessage({ type: 'update-chromium-ext' }),
+                    state.busyAction === 'ext-update',
+                    state.busyProgress
+                );
+                return;
+            }
+            if (dlUrl) {
+                setBanner(
+                    'warn',
+                    t('extensionUpdateAvailable', {
+                        latest: state.extensionUpdate.latestVersion,
+                        current: state.extensionUpdate.currentVersion,
+                    }),
+                    t('downloadExtensionBtn'),
+                    () => browser.tabs.create({ url: dlUrl })
+                );
+                return;
+            }
         }
     }
 

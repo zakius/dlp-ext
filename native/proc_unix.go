@@ -22,3 +22,7 @@ func killProcessTree(cmd *exec.Cmd) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 	_ = cmd.Process.Kill()
 }
+
+func decodeOSBytes(b []byte) string {
+	return string(b)
+}

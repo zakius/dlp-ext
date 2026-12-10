@@ -61,7 +61,7 @@ func TestParseArgs(t *testing.T) {
 }
 
 func TestParseProgressLine(t *testing.T) {
-	line := `YTDLP_PROG| 42.5%| 3.21MiB/s|00:12|My 100% Awesome | Video (Żółć)`
+	line := `YTDLP_PROG| 42.5%| 3.21MiB/s|00:12|"ARES DOSTA\u0141 CZAPKI \u017bEBY (100% | \u017b\u00f3\u0142\u0107)"`
 	got, ok := ParseProgressLine(line)
 	if !ok {
 		t.Fatal("expected progress line to parse")
@@ -75,8 +75,9 @@ func TestParseProgressLine(t *testing.T) {
 	if got.ETA != "00:12" {
 		t.Errorf("eta: got %q", got.ETA)
 	}
-	if got.Title != "My 100% Awesome | Video (Żółć)" {
-		t.Errorf("title: got %q", got.Title)
+	wantTitle := "ARES DOSTAŁ CZAPKI ŻEBY (100% | Żółć)"
+	if got.Title != wantTitle {
+		t.Errorf("title: got %q, want %q", got.Title, wantTitle)
 	}
 }
 
