@@ -1,193 +1,398 @@
+if (typeof globalThis.browser === 'undefined') {
+    globalThis.browser = globalThis.chrome;
+}
+
 import { loadTranslations, t } from './i18n.js';
 
-const statusElement = document.getElementById('status');
-const progressBar = document.getElementById('progress-bar');
-const errorElement = document.getElementById('error');
+const RELEASES_BASE_URL = 'https://github.com/zakius/dlp-ext/releases/latest/download';
+
+const bannerEl = document.getElementById('banner');
+const presetsEl = document.getElementById('presets');
 const downloadBtn = document.getElementById('download-btn');
-const cancelBtn = document.getElementById('cancel-btn');
+const downloadsListEl = document.getElementById('downloads-list');
+const updateToastEl = document.getElementById('update-toast');
 const clearBtn = document.getElementById('clear-btn');
-const shutdownBtn = document.getElementById('shutdown-btn');
+const updateBtn = document.getElementById('update-btn');
+const diagBtn = document.getElementById('diag-btn');
 const optionsBtn = document.getElementById('options-btn');
 
-let isDownloading = false;
-let lastError = null;
+let selectedPreset = 'best';
+let currentTabUrl = '';
+let toastTimer = null;
+let platformInfo = { os: 'linux', arch: 'x86-64' };
 
-// Load saved error state
-async function loadErrorState() {
-    try {
-        const result = await browser.storage.local.get('lastError');
-        if (result.lastError) {
-            showError(result.lastError);
+function getConnectorDownloadInfo() {
+    const os = platformInfo?.os || 'linux';
+    const arch = platformInfo?.arch || 'x86-64';
+    const isArm = arch === 'arm64' || arch === 'aarch64' || arch === 'arm';
+    const isChromium = browser.runtime.getURL('').startsWith('chrome-extension://');
+    const chromeFlag = isChromium && browser.runtime.id ? ` --chrome-id=${browser.runtime.id}` : '';
+
+    let asset = 'ytdlp_connector_linux_amd64';
+    let label = 'Linux x64';
+    let cmd = `./${asset} install --with-deps${chromeFlag}`;
+
+    if (os === 'win') {
+        asset = 'ytdlp_connector_windows_amd64.exe';
+        label = 'Windows x64';
+        cmd = `.\\${asset} install --with-deps${chromeFlag}`;
+    } else if (os === 'mac') {
+        asset = isArm ? 'ytdlp_connector_macos_arm64' : 'ytdlp_connector_macos_amd64';
+        label = isArm ? 'macOS Apple Silicon' : 'macOS Intel';
+        cmd = `chmod +x ${asset} && ./${asset} install --with-deps${chromeFlag}`;
+    } else if (os === 'linux') {
+        asset = isArm ? 'ytdlp_connector_linux_arm64' : 'ytdlp_connector_linux_amd64';
+        label = isArm ? 'Linux ARM64' : 'Linux x64';
+        cmd = `chmod +x ${asset} && ./${asset} install --with-deps${chromeFlag}`;
+    }
+
+    return {
+        asset,
+        label,
+        url: `${RELEASES_BASE_URL}/${asset}`,
+        cmd,
+    };
+}
+
+function showToast(message) {
+    if (toastTimer) clearTimeout(toastTimer);
+    updateToastEl.textContent = message;
+    updateToastEl.hidden = false;
+    toastTimer = setTimeout(() => {
+        updateToastEl.hidden = true;
+    }, 4000);
+}
+
+function setActivePreset(preset) {
+    selectedPreset = preset;
+    presetsEl.querySelectorAll('.preset-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.preset === preset);
+    });
+}
+
+function setBanner(level, text, actionLabel = null, onAction = null, busy = false) {
+    bannerEl.className = `banner ${level}`;
+    bannerEl.textContent = '';
+
+    const msg = document.createElement('div');
+    msg.textContent = text;
+    bannerEl.appendChild(msg);
+
+    if (actionLabel && onAction) {
+        const btn = document.createElement('button');
+        btn.className = 'banner-btn';
+        btn.textContent = actionLabel;
+        btn.disabled = busy;
+        btn.addEventListener('click', onAction);
+        bannerEl.appendChild(btn);
+    }
+
+    bannerEl.hidden = false;
+}
+
+function renderMissingConnectorBanner() {
+    const info = getConnectorDownloadInfo();
+    bannerEl.className = 'banner error';
+    bannerEl.textContent = '';
+
+    const msg = document.createElement('div');
+    msg.textContent = t('connectorMissing');
+    bannerEl.appendChild(msg);
+
+    const code = document.createElement('div');
+    code.className = 'banner-code';
+    code.textContent = info.cmd;
+    bannerEl.appendChild(code);
+
+    const actions = document.createElement('div');
+    actions.className = 'banner-actions';
+
+    const dlBtn = document.createElement('button');
+    dlBtn.className = 'banner-btn';
+    dlBtn.textContent = t('downloadConnectorBtn', { platform: info.label });
+    dlBtn.addEventListener('click', () => {
+        browser.tabs.create({ url: info.url });
+    });
+    actions.appendChild(dlBtn);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'banner-btn';
+    copyBtn.textContent = t('copyInstallCmdBtn');
+    copyBtn.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(info.cmd);
+            showToast(t('installCmdCopied'));
+        } catch {
+            // ignore
         }
-    } catch (error) {
-        console.error('Error loading saved state:', error);
-    }
+    });
+    actions.appendChild(copyBtn);
+
+    bannerEl.appendChild(actions);
+    bannerEl.hidden = false;
 }
 
-// Save error state
-async function saveErrorState(error) {
-    try {
-        if (error) {
-            await browser.storage.local.set({ lastError: error });
-        } else {
-            await browser.storage.local.remove('lastError');
-        }
-    } catch (error) {
-        console.error('Error saving state:', error);
-    }
-}
-
-// Update UI based on download state
-function updateUI(state) {
-    isDownloading = state;
-    downloadBtn.disabled = state;
-    cancelBtn.disabled = !state;
-    if (!state) {
-        progressBar.style.width = '0%';
-    }
-}
-
-// Clear error message
-async function clearError() {
-    errorElement.style.display = 'none';
-    errorElement.textContent = '';
-    lastError = null;
-    statusElement.textContent = t('statusReady');
-    await saveErrorState(null);
-}
-
-// Show error message
-async function showError(message) {
-    const translatedError = translateError(message);
-    if (translatedError === null) {
-        // Only warnings, no actual errors - don't show anything
+function renderBanner(state) {
+    if (state.connectionError) {
+        renderMissingConnectorBanner();
         return;
     }
 
-    errorElement.textContent = translatedError;
-    errorElement.style.display = 'block';
-    lastError = message;
-    await saveErrorState(message);
+    if (state.connectorOutdated && state.connectorInfo) {
+        setBanner(
+            'error',
+            t('connectorOutdated', {
+                current: state.connectorInfo.version,
+                required: state.minConnectorVersion,
+            }),
+            state.busyAction === 'self-update' ? t('updatingConnector') : t('updateConnectorBtn'),
+            () => browser.runtime.sendMessage({ type: 'self-update' }),
+            state.busyAction === 'self-update'
+        );
+        return;
+    }
+
+    if (state.connectorUpdate?.available) {
+        setBanner(
+            'warn',
+            t('connectorUpdateAvailable', {
+                latest: state.connectorUpdate.latestVersion,
+                current: state.connectorUpdate.currentVersion,
+            }),
+            state.busyAction === 'self-update' ? t('updatingConnector') : t('updateConnectorBtn'),
+            () => browser.runtime.sendMessage({ type: 'self-update' }),
+            state.busyAction === 'self-update'
+        );
+        return;
+    }
+
+    const tools = state.connectorInfo?.tools;
+    if (tools && !tools.ytdlp?.found) {
+        setBanner(
+            'error',
+            t('ytdlpMissing'),
+            state.busyAction === 'setup-tools' ? t('installingTools') : t('installToolsBtn'),
+            () => browser.runtime.sendMessage({ type: 'setup-tools' }),
+            state.busyAction === 'setup-tools'
+        );
+        return;
+    }
+    if (tools && !tools.jsRuntime?.found) {
+        setBanner(
+            'warn',
+            t('jsRuntimeMissing'),
+            state.busyAction === 'setup-tools' ? t('installingTools') : t('installToolsBtn'),
+            () => browser.runtime.sendMessage({ type: 'setup-tools' }),
+            state.busyAction === 'setup-tools'
+        );
+        return;
+    }
+
+    bannerEl.hidden = true;
 }
 
-// Handle clear button click
-clearBtn.addEventListener('click', async () => {
-    await clearError();
+function createButton(label, className, onClick) {
+    const btn = document.createElement('button');
+    btn.className = className;
+    btn.textContent = label;
+    btn.addEventListener('click', onClick);
+    return btn;
+}
+
+function renderDownloads(downloads) {
+    downloadsListEl.textContent = '';
+
+    if (!downloads || downloads.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = t('emptyList');
+        downloadsListEl.appendChild(empty);
+        return;
+    }
+
+    for (const item of downloads) {
+        const card = document.createElement('div');
+        card.className = 'dl-item';
+
+        const title = document.createElement('div');
+        title.className = 'dl-title';
+        title.textContent = item.title || item.url;
+        title.title = item.title ? `${item.title}\n${item.url}` : item.url;
+        card.appendChild(title);
+
+        const meta = document.createElement('div');
+        meta.className = 'dl-meta';
+
+        const left = document.createElement('span');
+        if (item.status === 'starting') {
+            left.textContent = t('statusStarting');
+        } else if (item.status === 'downloading') {
+            const pct = Math.round(item.percent || 0);
+            left.textContent = `${t('statusDownloading')} ${pct}%`;
+        } else if (item.status === 'complete') {
+            left.textContent = t('statusComplete');
+        } else if (item.status === 'cancelled') {
+            left.textContent = t('statusCancelled');
+        } else {
+            left.textContent = t('statusError');
+        }
+
+        const right = document.createElement('span');
+        const parts = [];
+        if (item.preset) parts.push(item.preset);
+        if (item.status === 'downloading' && item.speed) parts.push(item.speed);
+        if (item.status === 'downloading' && item.eta) parts.push(`ETA ${item.eta}`);
+        right.textContent = parts.join(' · ');
+
+        meta.appendChild(left);
+        meta.appendChild(right);
+        card.appendChild(meta);
+
+        const track = document.createElement('div');
+        track.className = 'progress-track';
+        const fill = document.createElement('div');
+        fill.className = 'progress-fill';
+        if (item.status === 'complete') fill.classList.add('complete');
+        if (item.status === 'error') fill.classList.add('error');
+        fill.style.width = `${Math.max(0, Math.min(100, item.percent || 0))}%`;
+        track.appendChild(fill);
+        card.appendChild(track);
+
+        if (item.error && item.status === 'error') {
+            const errEl = document.createElement('div');
+            errEl.className = 'dl-error';
+            errEl.textContent = item.error;
+            card.appendChild(errEl);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'dl-actions';
+
+        if (item.status === 'starting' || item.status === 'downloading') {
+            actions.appendChild(
+                createButton(t('cancel'), 'mini-btn danger', () => {
+                    browser.runtime.sendMessage({ type: 'cancel', id: item.id });
+                })
+            );
+        } else {
+            if (item.status === 'complete') {
+                actions.appendChild(
+                    createButton(t('openFolder'), 'mini-btn', () => {
+                        browser.runtime.sendMessage({ type: 'open-folder', path: item.filepath || '' });
+                    })
+                );
+            }
+            if (item.status === 'error' || item.status === 'cancelled') {
+                actions.appendChild(
+                    createButton(t('retry'), 'mini-btn', () => {
+                        browser.runtime.sendMessage({ type: 'retry', id: item.id });
+                    })
+                );
+            }
+            actions.appendChild(
+                createButton(t('dismiss'), 'mini-btn', () => {
+                    browser.runtime.sendMessage({ type: 'dismiss', id: item.id });
+                })
+            );
+        }
+
+        card.appendChild(actions);
+        downloadsListEl.appendChild(card);
+    }
+}
+
+function renderState(state) {
+    renderBanner(state);
+    renderDownloads(state.downloads);
+    if (state.updateStatus && Date.now() - state.updateStatus.at < 8000) {
+        showToast(state.updateStatus.message);
+    }
+}
+
+presetsEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('.preset-btn');
+    if (!btn) return;
+    setActivePreset(btn.dataset.preset);
 });
 
-// Handle download button click
 downloadBtn.addEventListener('click', async () => {
+    if (!currentTabUrl) {
+        showToast(t('unsupportedPage'));
+        return;
+    }
+    const res = await browser.runtime.sendMessage({
+        type: 'download',
+        url: currentTabUrl,
+        preset: selectedPreset,
+    });
+    if (res && !res.ok && res.error) {
+        showToast(res.error);
+    }
+});
+
+clearBtn.addEventListener('click', () => {
+    browser.runtime.sendMessage({ type: 'clear-history' });
+});
+
+updateBtn.addEventListener('click', () => {
+    showToast(t('checkingUpdates'));
+    browser.runtime.sendMessage({ type: 'check-update', force: true });
+});
+
+diagBtn.addEventListener('click', async () => {
+    const res = await browser.runtime.sendMessage({ type: 'get-diagnostics' });
+    const text = res?.error
+        ? `Diagnostics error: ${res.error}`
+        : `${res.report}\n--- Recent Log ---\n${res.logTail}`;
     try {
-        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-        const currentUrl = tabs[0].url;
-
-        updateUI(true);
-        statusElement.textContent = t('startingDownload');
-        await clearError(); // Clear any previous errors when starting new download
-
-        browser.runtime.sendMessage({
-            type: "download",
-            url: currentUrl
-        });
-    } catch (error) {
-        await showError(t('failedToGetUrl'));
+        await navigator.clipboard.writeText(text);
+        showToast(t('diagnosticsCopied'));
+    } catch {
+        showToast(text.slice(0, 120));
     }
 });
 
-// Handle cancel button click
-cancelBtn.addEventListener('click', () => {
-    browser.runtime.sendMessage({ type: "cancel" });
-    updateUI(false);
-    statusElement.textContent = t('downloadCancelled');
-});
-
-// Handle shutdown button click
-shutdownBtn.addEventListener('click', () => {
-    if (confirm(t('shutdownConfirm'))) {
-        browser.runtime.sendMessage({ type: 'shutdown-native-app' });
-        statusElement.textContent = t('shutdownInitiated');
-        window.close();
-    }
-});
-
-// Handle options button click
 optionsBtn.addEventListener('click', () => {
     browser.runtime.openOptionsPage();
 });
 
-// Translate common yt-dlp error messages
-function translateError(errorMessage) {
-    // Filter out warnings and only keep actual errors
-    const lines = errorMessage.split('\n');
-    const errorLines = lines.filter(line =>
-        !line.startsWith('WARNING:') &&
-        line.trim() !== '' &&
-        !line.includes('Falling back on generic information extractor')
-    );
-
-    if (errorLines.length === 0) {
-        return null; // No actual errors, just warnings
-    }
-
-    const cleanError = errorLines.join('\n');
-    const errorTranslations = {
-        "Unsupported URL": "unsupportedUrl",
-        "Video unavailable": "videoUnavailable",
-        "Private video": "privateVideo",
-        "Sign in to confirm your age": "ageRestricted",
-        "This video is not available": "unavailableInCountry",
-        "Unable to download webpage": "webpageDownloadError",
-        "No video formats found": "noVideoFormats",
-        "Requested format not available": "formatNotAvailable",
-        "Unable to extract video data": "videoDataExtractionError",
-        "Video requires payment": "paidVideo",
-        "Live stream": "liveStream",
-        "This video is only available for registered users": "registeredUsersOnly",
-        "settings": "Settings"
-    };
-
-    let translatedMessageKey = null;
-    for (const [key, value] of Object.entries(errorTranslations)) {
-        if (cleanError.includes(key)) {
-            translatedMessageKey = value;
-            break;
-        }
-    }
-
-    if (translatedMessageKey) {
-        return `${cleanError}\n\n${t('error')}: ${t(translatedMessageKey)}`;
-    }
-
-    return cleanError;
-}
-
-// Listen for messages from background script
 browser.runtime.onMessage.addListener((message) => {
-    switch (message.type) {
-        case "progress":
-            const progress = message.data;
-            progressBar.style.width = `${progress}%`;
-            statusElement.textContent = `${t('downloading')} ${progress}%`;
-            break;
-        case "error":
-            showError(message.data);
-            statusElement.textContent = t('downloadError');
-            break;
-        case "complete":
-            updateUI(false);
-            statusElement.textContent = t('downloadCompleted');
-            break;
-        case "status":
-            statusElement.textContent = message.data;
-            break;
+    if (message.type === 'state-update' && message.state) {
+        renderState(message.state);
     }
 });
 
-// Initialize UI
 async function init() {
     await loadTranslations();
-    updateUI(false);
-    loadErrorState();
+
+    try {
+        platformInfo = await browser.runtime.getPlatformInfo();
+    } catch {
+        // fallback to defaults
+    }
+
+    try {
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const url = tabs[0]?.url || '';
+        if (url.startsWith('http://') || url.startsWith('https://')) {
+            currentTabUrl = url;
+            downloadBtn.disabled = false;
+        } else {
+            currentTabUrl = '';
+            downloadBtn.disabled = true;
+            downloadBtn.title = t('unsupportedPage');
+        }
+    } catch {
+        downloadBtn.disabled = true;
+    }
+
+    const res = await browser.runtime.sendMessage({ type: 'get-state' });
+    if (res?.settings?.defaultPreset) {
+        setActivePreset(res.settings.defaultPreset);
+    }
+    if (res?.state) {
+        renderState(res.state);
+    }
 }
 
 init();

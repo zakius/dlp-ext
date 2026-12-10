@@ -1,0 +1,519 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+const (
+	progressPrefix = "YTDLP_PROG|"
+	filePrefix     = "YTDLP_FILE|"
+	maxStderrBytes = 32 << 10 // 32 KiB tail cap
+)
+
+// ParseArgs splits a command-line argument string respecting single/double
+// quotes, backslash escapes, adjacent quoted segments (--flag="val"), and empty "".
+func ParseArgs(input string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	inSingle := false
+	inDouble := false
+
+	runes := []rune(input)
+	for i := 0; i < len(runes); i++ {
+		ch := runes[i]
+		switch {
+		case inSingle:
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteRune(ch)
+			}
+		case inDouble:
+			if ch == '\\' && i+1 < len(runes) {
+				next := runes[i+1]
+				if next == '"' || next == '\\' {
+					cur.WriteRune(next)
+					i++
+					continue
+				}
+			}
+			if ch == '"' {
+				inDouble = false
+			} else {
+				cur.WriteRune(ch)
+			}
+		default:
+			switch ch {
+			case ' ', '\t', '\n', '\r':
+				if inToken {
+					args = append(args, cur.String())
+					cur.Reset()
+					inToken = false
+				}
+			case '\'':
+				inSingle = true
+				inToken = true
+			case '"':
+				inDouble = true
+				inToken = true
+			case '\\':
+				if i+1 < len(runes) {
+					i++
+					cur.WriteRune(runes[i])
+					inToken = true
+				} else {
+					cur.WriteRune(ch)
+					inToken = true
+				}
+			default:
+				cur.WriteRune(ch)
+				inToken = true
+			}
+		}
+	}
+
+	if inSingle || inDouble {
+		return nil, errors.New("unterminated quote in custom arguments")
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args, nil
+}
+
+// ProgressUpdate represents a parsed structured progress line from yt-dlp.
+type ProgressUpdate struct {
+	Percent float64
+	Speed   string
+	ETA     string
+	Title   string
+}
+
+// ParseProgressLine parses lines emitted by our --progress-template.
+func ParseProgressLine(line string) (ProgressUpdate, bool) {
+	if !strings.HasPrefix(line, progressPrefix) {
+		return ProgressUpdate{}, false
+	}
+	rest := line[len(progressPrefix):]
+	parts := strings.SplitN(rest, "|", 4)
+	if len(parts) < 4 {
+		return ProgressUpdate{}, false
+	}
+
+	pctStr := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(parts[0]), "%"))
+	pct, err := strconv.ParseFloat(pctStr, 64)
+	if err != nil {
+		pct = 0
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+
+	cleanField := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "NA" || s == "N/A" || s == "Unknown" {
+			return ""
+		}
+		return s
+	}
+
+	return ProgressUpdate{
+		Percent: pct,
+		Speed:   cleanField(parts[1]),
+		ETA:     cleanField(parts[2]),
+		Title:   cleanField(parts[3]),
+	}, true
+}
+
+// scanLinesCR splits on either \r or \n so progress updates using carriage returns are never dropped.
+func scanLinesCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == '\n' || b == '\r' {
+			adv := i + 1
+			if b == '\r' && i+1 < len(data) && data[i+1] == '\n' {
+				adv++
+			}
+			return adv, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+type tailBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf.Write(p)
+	if t.buf.Len() > t.max {
+		excess := t.buf.Len() - t.max
+		t.buf.Next(excess)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	return strings.TrimSpace(t.buf.String())
+}
+
+type DownloadJob struct {
+	ID        string
+	URL       string
+	Title     string
+	cancel    context.CancelFunc
+	cancelled atomic.Bool
+}
+
+type DownloadManager struct {
+	proto *Protocol
+	mu    sync.Mutex
+	jobs  map[string]*DownloadJob
+}
+
+func NewDownloadManager(proto *Protocol) *DownloadManager {
+	return &DownloadManager{
+		proto: proto,
+		jobs:  make(map[string]*DownloadJob),
+	}
+}
+
+func defaultDownloadDir() string {
+	return filepath.Join(getHomeDir(), "Downloads")
+}
+
+func validateURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("unsupported URL scheme %q (only http/https supported)", u.Scheme)
+	}
+	if u.Host == "" {
+		return errors.New("URL is missing a host")
+	}
+	return nil
+}
+
+func hasFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag || strings.HasPrefix(a, flag+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *DownloadManager) ActiveIDs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]string, 0, len(m.jobs))
+	for id := range m.jobs {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage) {
+	id := req.ID
+	if id == "" {
+		id = fmt.Sprintf("dl-%d", len(m.jobs)+1)
+	}
+
+	if err := validateURL(req.URL); err != nil {
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    id,
+			"error": err.Error(),
+		})
+		return
+	}
+
+	ytBin := strings.TrimSpace(req.YtdlpPath)
+	if ytBin == "" {
+		ytBin = "yt-dlp"
+	}
+	resolvedYtdlp, ok := FindExecutable(ytBin)
+	if !ok {
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    id,
+			"error": fmt.Sprintf("yt-dlp executable not found (%s). Install yt-dlp or configure its path in Options.", ytBin),
+		})
+		return
+	}
+
+	downloadDir := strings.TrimSpace(req.DownloadDir)
+	if downloadDir == "" {
+		downloadDir = defaultDownloadDir()
+	} else {
+		downloadDir = expandTilde(downloadDir)
+	}
+	if err := os.MkdirAll(downloadDir, 0o755); err != nil {
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    id,
+			"error": fmt.Sprintf("failed to create download directory %s: %v", downloadDir, err),
+		})
+		return
+	}
+
+	var customArgs []string
+	if strings.TrimSpace(req.YtdlpArgs) != "" {
+		var err error
+		customArgs, err = ParseArgs(req.YtdlpArgs)
+		if err != nil {
+			_ = m.proto.Send(map[string]any{
+				"type":  "download_error",
+				"id":    id,
+				"error": err.Error(),
+			})
+			return
+		}
+	}
+
+	tools := DetectTools(parentCtx, resolvedYtdlp)
+	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, req.URL)
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	job := &DownloadJob{
+		ID:     id,
+		URL:    req.URL,
+		cancel: cancel,
+	}
+
+	m.mu.Lock()
+	if _, exists := m.jobs[id]; exists {
+		m.mu.Unlock()
+		cancel()
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    id,
+			"error": "A download with this ID is already running.",
+		})
+		return
+	}
+	m.jobs[id] = job
+	m.mu.Unlock()
+
+	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args)
+}
+
+func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, rawURL string) []string {
+	args := []string{
+		"--newline",
+		"--progress",
+		"--no-colors",
+		"--progress-template", "download:" + progressPrefix + "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.title)s",
+		"--print", "after_move:" + filePrefix + "%(filepath)s",
+		"-P", downloadDir,
+	}
+
+	switch preset {
+	case "1080p":
+		args = append(args, "-f", "bv*[height<=1080]+ba/b[height<=1080]/b")
+	case "audio":
+		if tools.Ffmpeg.Found {
+			args = append(args, "-x", "--audio-format", "mp3")
+		} else {
+			args = append(args, "-f", "ba/b")
+		}
+	case "custom":
+		// Custom preset relies on user's customArgs below.
+	default: // "best" or empty
+		// Default yt-dlp best quality selection; no extra -f needed.
+	}
+
+	if len(customArgs) > 0 {
+		args = append(args, customArgs...)
+	}
+
+	// Pass detected JS runtime if user didn't explicitly configure --js-runtimes.
+	if !hasFlag(customArgs, "--js-runtimes") && tools.JSRuntime.Found {
+		args = append(args, "--js-runtimes", fmt.Sprintf("%s:%s", tools.JSRuntime.Name, tools.JSRuntime.Path))
+	}
+
+	// Pass ffmpeg location if found outside default PATH.
+	if !hasFlag(customArgs, "--ffmpeg-location") && tools.Ffmpeg.Found {
+		args = append(args, "--ffmpeg-location", filepath.Dir(tools.Ffmpeg.Path))
+	}
+
+	args = append(args, "--", rawURL)
+	return args
+}
+
+func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string) {
+	defer func() {
+		job.cancel()
+		m.mu.Lock()
+		delete(m.jobs, job.ID)
+		m.mu.Unlock()
+	}()
+
+	LogInfo("Starting download %s: %s (dir=%s)", job.ID, job.URL, downloadDir)
+	_ = m.proto.Send(map[string]any{
+		"type": "download_started",
+		"id":   job.ID,
+		"url":  job.URL,
+	})
+
+	cmd := exec.CommandContext(ctx, ytdlpBin, args...)
+	cmd.Dir = downloadDir
+	cmd.Env = EnrichedEnv()
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    job.ID,
+			"error": fmt.Sprintf("failed to open stdout pipe: %v", err),
+		})
+		return
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    job.ID,
+			"error": fmt.Sprintf("failed to open stderr pipe: %v", err),
+		})
+		return
+	}
+
+	if err := cmd.Start(); err != nil {
+		LogError("Failed to start yt-dlp for %s: %v", job.ID, err)
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    job.ID,
+			"error": fmt.Sprintf("failed to start yt-dlp: %v", err),
+		})
+		return
+	}
+
+	var (
+		wg        sync.WaitGroup
+		lastTitle string
+		finalPath string
+		stderrBuf = &tailBuffer{max: maxStderrBytes}
+	)
+
+	wg.Add(2)
+
+	// Drain stdout line-by-line
+	go func() {
+		defer wg.Done()
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		scanner.Split(scanLinesCR)
+
+		for scanner.Scan() {
+			line := scanner.Text()
+			if prog, ok := ParseProgressLine(line); ok {
+				if prog.Title != "" {
+					lastTitle = prog.Title
+				}
+				_ = m.proto.Send(map[string]any{
+					"type":    "download_progress",
+					"id":      job.ID,
+					"percent": prog.Percent,
+					"speed":   prog.Speed,
+					"eta":     prog.ETA,
+					"title":   lastTitle,
+				})
+			} else if strings.HasPrefix(line, filePrefix) {
+				finalPath = strings.TrimSpace(line[len(filePrefix):])
+			}
+		}
+	}()
+
+	// Drain stderr into bounded tail buffer
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(stderrBuf, stderr)
+	}()
+
+	// Wait for pipes to drain completely BEFORE cmd.Wait() to prevent truncated stderr.
+	wg.Wait()
+	waitErr := cmd.Wait()
+
+	if job.cancelled.Load() {
+		LogInfo("Download %s cancelled", job.ID)
+		_ = m.proto.Send(map[string]any{
+			"type":      "download_error",
+			"id":        job.ID,
+			"cancelled": true,
+			"error":     "Download cancelled.",
+		})
+		return
+	}
+
+	if waitErr != nil {
+		errText := stderrBuf.String()
+		if errText == "" {
+			errText = waitErr.Error()
+		}
+		LogError("Download %s failed: %s", job.ID, errText)
+		_ = m.proto.Send(map[string]any{
+			"type":  "download_error",
+			"id":    job.ID,
+			"error": errText,
+		})
+		return
+	}
+
+	LogInfo("Download %s completed: %s", job.ID, finalPath)
+	_ = m.proto.Send(map[string]any{
+		"type":     "download_complete",
+		"id":       job.ID,
+		"title":    lastTitle,
+		"filepath": finalPath,
+	})
+}
+
+func (m *DownloadManager) Cancel(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if id == "" {
+		found := len(m.jobs) > 0
+		for _, job := range m.jobs {
+			job.cancelled.Store(true)
+			job.cancel()
+		}
+		return found
+	}
+	job, ok := m.jobs[id]
+	if !ok {
+		return false
+	}
+	job.cancelled.Store(true)
+	job.cancel()
+	return true
+}
+
+func (m *DownloadManager) CancelAll() {
+	m.Cancel("")
+}

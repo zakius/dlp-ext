@@ -1,36 +1,677 @@
-let port = null;
-
-// Connect to native application
-function connectNativeApp() {
-    port = browser.runtime.connectNative("ytdlp_connector");
-
-    port.onMessage.addListener((response) => {
-        browser.runtime.sendMessage(response);
-    });
-
-    port.onDisconnect.addListener(() => {
-        port = null;
-    });
+if (typeof globalThis.browser === "undefined") {
+    globalThis.browser = globalThis.chrome;
 }
 
-function sendMessageToNative(message) {
-    if (!port) {
-        connectNativeApp();
+const NATIVE_HOST_NAME = "ytdlp_connector";
+const MIN_CONNECTOR_VERSION = "2.0.0";
+const MAX_HISTORY_ITEMS = 25;
+
+const DEFAULT_SETTINGS = {
+    ytdlpPath: "yt-dlp",
+    downloadDir: "",
+    defaultPreset: "best",
+    ytdlpArgs: "",
+    notificationsEnabled: true,
+    autoUpdateYtdlp: true,
+};
+
+const BG_I18N = {
+    en: {
+        menuDownloadLink: "Download link with yt-dlp",
+        menuDownloadPage: "Download page with yt-dlp",
+        notifComplete: "Download complete",
+        notifFailed: "Download failed",
+        notifConnectorUpdate: "Connector update available",
+        notifConnectorUpdateBody: "A newer ytdlp-connector (v{version}) is available. Open the extension popup to update.",
+        invalidUrl: "Only http:// and https:// URLs can be downloaded.",
+        disconnected: "Native connector disconnected.",
+    },
+    pl: {
+        menuDownloadLink: "Pobierz link przez yt-dlp",
+        menuDownloadPage: "Pobierz stronę przez yt-dlp",
+        notifComplete: "Pobieranie zakończone",
+        notifFailed: "Błąd pobierania",
+        notifConnectorUpdate: "Dostępna aktualizacja konektora",
+        notifConnectorUpdateBody: "Dostępna jest nowa wersja konektora (v{version}). Otwórz wtyczkę, aby zaktualizować.",
+        invalidUrl: "Obsługiwane są tylko adresy http:// i https://.",
+        disconnected: "Konektor natywny został rozłączony.",
+    },
+};
+
+function bgT(key, vars = null) {
+    const lang = (browser.i18n?.getUILanguage?.() || "en").toLowerCase().startsWith("pl") ? "pl" : "en";
+    let str = BG_I18N[lang][key] || BG_I18N.en[key] || key;
+    if (vars) {
+        for (const [k, v] of Object.entries(vars)) {
+            str = str.replaceAll(`{${k}}`, String(v));
+        }
     }
-    port.postMessage(message);
+    return str;
 }
 
-// Handle messages from popup
-browser.runtime.onMessage.addListener(async (message, sender, sendResponse) => {
-    if (message.type === "download") {
-        const settings = await browser.storage.local.get(['ytdlpPath', 'ytdlpArgs']);
-        sendMessageToNative({
-            type: "download",
-            url: message.url,
-            ytdlpPath: settings.ytdlpPath,
-            ytdlpArgs: settings.ytdlpArgs
+function compareSemver(a, b) {
+    const parse = (v) =>
+        String(v || "0.0.0")
+            .replace(/^v/, "")
+            .split(/[-+]/)[0]
+            .split(".")
+            .map((n) => parseInt(n, 10) || 0);
+    const pa = parse(a);
+    const pb = parse(b);
+    for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+        if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+    }
+    return 0;
+}
+
+let port = null;
+let badgeClearTimer = null;
+let pendingDiagnosticsResolver = null;
+let didCheckUpdateThisSession = false;
+let didCheckConnectorUpdateThisSession = false;
+
+let state = {
+    connected: false,
+    connectionError: null,
+    connectorInfo: null,
+    connectorOutdated: false,
+    minConnectorVersion: MIN_CONNECTOR_VERSION,
+    connectorUpdate: null,
+    updateStatus: null,
+    busyAction: null, // "self-update" | "setup-tools" | null
+    downloads: [],
+};
+
+const sessionStore = browser.storage.session || browser.storage.local;
+
+async function loadSessionState() {
+    try {
+        const saved = await sessionStore.get("dlState");
+        if (saved && saved.dlState) {
+            state.downloads = Array.isArray(saved.dlState.downloads) ? saved.dlState.downloads : [];
+            state.connectorInfo = saved.dlState.connectorInfo || null;
+            state.connectorUpdate = saved.dlState.connectorUpdate || null;
+            state.updateStatus = saved.dlState.updateStatus || null;
+            if (!port) {
+                for (const d of state.downloads) {
+                    if (d.status === "starting" || d.status === "downloading") {
+                        d.status = "error";
+                        d.error = bgT("disconnected");
+                    }
+                }
+            }
+        }
+    } catch (err) {
+        console.error("Failed to load session state:", err);
+    }
+}
+
+async function persistSessionState() {
+    try {
+        await sessionStore.set({
+            dlState: {
+                downloads: state.downloads.slice(0, MAX_HISTORY_ITEMS),
+                connectorInfo: state.connectorInfo,
+                connectorUpdate: state.connectorUpdate,
+                updateStatus: state.updateStatus,
+            },
         });
-    } else if (message.type === "cancel" || message.type === "shutdown-native-app") {
-        sendMessageToNative(message);
+    } catch (err) {
+        console.error("Failed to persist session state:", err);
+    }
+}
+
+async function getSettings() {
+    const stored = await browser.storage.local.get(DEFAULT_SETTINGS);
+    return { ...DEFAULT_SETTINGS, ...stored };
+}
+
+function broadcastState() {
+    browser.runtime.sendMessage({ type: "state-update", state }).catch(() => {
+        // Popup is closed; ignore expected error.
+    });
+}
+
+function updateBadge(flashText = null, flashColor = null) {
+    if (badgeClearTimer) {
+        clearTimeout(badgeClearTimer);
+        badgeClearTimer = null;
+    }
+
+    const active = state.downloads.filter((d) => d.status === "starting" || d.status === "downloading");
+    if (active.length === 1) {
+        const pct = Math.round(active[0].percent || 0);
+        browser.action.setBadgeText({ text: pct > 0 ? `${pct}%` : "..." });
+        browser.action.setBadgeBackgroundColor({ color: "#2563eb" });
+        return;
+    }
+    if (active.length > 1) {
+        browser.action.setBadgeText({ text: String(active.length) });
+        browser.action.setBadgeBackgroundColor({ color: "#2563eb" });
+        return;
+    }
+
+    if (flashText) {
+        browser.action.setBadgeText({ text: flashText });
+        browser.action.setBadgeBackgroundColor({ color: flashColor || "#16a34a" });
+        badgeClearTimer = setTimeout(() => {
+            if (state.connectorOutdated || state.connectorUpdate?.available) {
+                browser.action.setBadgeText({ text: "↑" });
+                browser.action.setBadgeBackgroundColor({ color: "#d97706" });
+            } else {
+                browser.action.setBadgeText({ text: "" });
+            }
+            badgeClearTimer = null;
+        }, 4000);
+        return;
+    }
+
+    if (state.connectorOutdated || state.connectorUpdate?.available) {
+        browser.action.setBadgeText({ text: "↑" });
+        browser.action.setBadgeBackgroundColor({ color: "#d97706" });
+        return;
+    }
+
+    browser.action.setBadgeText({ text: "" });
+}
+
+async function maybeNotify(title, message) {
+    try {
+        const settings = await getSettings();
+        if (!settings.notificationsEnabled) return;
+        await browser.notifications.create({
+            type: "basic",
+            iconUrl: browser.runtime.getURL("icons/icon-48.png"),
+            title,
+            message: message.slice(0, 240),
+        });
+    } catch (err) {
+        console.error("Notification error:", err);
+    }
+}
+
+function findDownload(id) {
+    return state.downloads.find((d) => d.id === id);
+}
+
+function upsertDownload(entry) {
+    const idx = state.downloads.findIndex((d) => d.id === entry.id);
+    if (idx === -1) {
+        state.downloads.unshift(entry);
+        if (state.downloads.length > MAX_HISTORY_ITEMS) {
+            state.downloads = state.downloads.slice(0, MAX_HISTORY_ITEMS);
+        }
+    } else {
+        state.downloads[idx] = { ...state.downloads[idx], ...entry };
+    }
+}
+
+function ensureNativeConnection(settings) {
+    if (port) return true;
+
+    try {
+        port = browser.runtime.connectNative(NATIVE_HOST_NAME);
+    } catch (err) {
+        port = null;
+        state.connected = false;
+        state.connectionError = err?.message || bgT("disconnected");
+        broadcastState();
+        return false;
+    }
+
+    state.connected = true;
+    state.connectionError = null;
+
+    port.onMessage.addListener(handleNativeMessage);
+    port.onDisconnect.addListener((disconnectedPort) => {
+        const errMsg =
+            disconnectedPort?.error?.message ||
+            browser.runtime.lastError?.message ||
+            bgT("disconnected");
+        const wasSelfUpdating = state.busyAction === "self-update";
+        port = null;
+        state.connected = false;
+
+        let hadActive = false;
+        for (const d of state.downloads) {
+            if (d.status === "starting" || d.status === "downloading") {
+                hadActive = true;
+                d.status = "error";
+                d.error = errMsg;
+            }
+        }
+        if (!wasSelfUpdating && (hadActive || !state.connectorInfo)) {
+            state.connectionError = errMsg;
+        }
+        if (pendingDiagnosticsResolver) {
+            pendingDiagnosticsResolver({ error: errMsg });
+            pendingDiagnosticsResolver = null;
+        }
+        updateBadge(hadActive ? "!" : null, "#dc2626");
+        persistSessionState();
+        broadcastState();
+    });
+
+    try {
+        port.postMessage({ type: "hello", ytdlpPath: settings.ytdlpPath });
+        if (settings.autoUpdateYtdlp && !didCheckUpdateThisSession) {
+            didCheckUpdateThisSession = true;
+            port.postMessage({ type: "check_update", ytdlpPath: settings.ytdlpPath, force: false });
+        }
+        if (!didCheckConnectorUpdateThisSession) {
+            didCheckConnectorUpdateThisSession = true;
+            port.postMessage({ type: "check_connector_update" });
+        }
+    } catch (err) {
+        state.connectionError = err?.message || bgT("disconnected");
+        broadcastState();
+        return false;
+    }
+
+    return true;
+}
+
+function handleNativeMessage(msg) {
+    switch (msg.type) {
+        case "hello_ack": {
+            state.connected = true;
+            state.connectionError = null;
+            state.busyAction = null;
+            state.connectorInfo = {
+                version: msg.version,
+                defaultDownloadDir: msg.defaultDownloadDir,
+                tools: msg.tools,
+            };
+            state.connectorOutdated = compareSemver(msg.version, MIN_CONNECTOR_VERSION) < 0;
+            updateBadge();
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "connector_update_info": {
+            state.connectorUpdate = msg.info || null;
+            if (msg.info?.available && msg.info?.latestVersion) {
+                maybeNotify(
+                    bgT("notifConnectorUpdate"),
+                    bgT("notifConnectorUpdateBody", { version: msg.info.latestVersion })
+                );
+            }
+            updateBadge();
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "self_update_result": {
+            state.updateStatus = {
+                status: msg.status,
+                message: msg.message,
+                at: Date.now(),
+            };
+            if (msg.status === "updated") {
+                state.connectorUpdate = null;
+                state.connectorOutdated = false;
+                if (msg.restartRequired) {
+                    setTimeout(async () => {
+                        state.busyAction = null;
+                        const settings = await getSettings();
+                        ensureNativeConnection(settings);
+                    }, 700);
+                } else {
+                    state.busyAction = null;
+                }
+            } else {
+                state.busyAction = null;
+            }
+            updateBadge();
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "setup_result": {
+            state.busyAction = null;
+            if (msg.tools && state.connectorInfo) {
+                state.connectorInfo.tools = msg.tools;
+            }
+            state.updateStatus = {
+                status: msg.status,
+                message: msg.message,
+                at: Date.now(),
+            };
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "download_started": {
+            const existing = findDownload(msg.id);
+            if (existing) {
+                existing.status = "downloading";
+                existing.error = null;
+            }
+            updateBadge();
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "download_progress": {
+            const d = findDownload(msg.id);
+            if (d) {
+                d.status = "downloading";
+                d.percent = typeof msg.percent === "number" ? msg.percent : d.percent;
+                d.speed = msg.speed || d.speed;
+                d.eta = msg.eta || d.eta;
+                if (msg.title) d.title = msg.title;
+            }
+            updateBadge();
+            broadcastState();
+            break;
+        }
+
+        case "download_complete": {
+            const d = findDownload(msg.id);
+            if (d) {
+                d.status = "complete";
+                d.percent = 100;
+                d.speed = "";
+                d.eta = "";
+                if (msg.title) d.title = msg.title;
+                if (msg.filepath) d.filepath = msg.filepath;
+                maybeNotify(bgT("notifComplete"), d.title || d.url);
+            }
+            updateBadge("✓", "#16a34a");
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "download_error": {
+            const d = findDownload(msg.id);
+            if (d) {
+                d.status = msg.cancelled ? "cancelled" : "error";
+                d.error = msg.cancelled ? null : (msg.error || bgT("notifFailed"));
+                d.speed = "";
+                d.eta = "";
+                if (!msg.cancelled) {
+                    maybeNotify(bgT("notifFailed"), `${d.title || d.url}\n${d.error}`);
+                }
+            }
+            updateBadge(msg.cancelled ? null : "!", "#dc2626");
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "update_status": {
+            state.updateStatus = {
+                status: msg.status,
+                message: msg.message,
+                at: Date.now(),
+            };
+            persistSessionState();
+            broadcastState();
+            break;
+        }
+
+        case "diagnostics": {
+            if (pendingDiagnosticsResolver) {
+                pendingDiagnosticsResolver({ report: msg.report, logTail: msg.logTail });
+                pendingDiagnosticsResolver = null;
+            }
+            break;
+        }
+
+        case "status": {
+            if (msg.error) {
+                state.connectionError = msg.error;
+                broadcastState();
+            }
+            break;
+        }
+    }
+}
+
+function isValidHttpUrl(raw) {
+    try {
+        const u = new URL(raw);
+        return u.protocol === "http:" || u.protocol === "https:";
+    } catch {
+        return false;
+    }
+}
+
+async function startDownload(rawUrl, presetOverride) {
+    if (!isValidHttpUrl(rawUrl)) {
+        return { ok: false, error: bgT("invalidUrl") };
+    }
+
+    const settings = await getSettings();
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const preset = presetOverride || settings.defaultPreset || "best";
+
+    upsertDownload({
+        id,
+        url: rawUrl,
+        preset,
+        title: "",
+        status: "starting",
+        percent: 0,
+        speed: "",
+        eta: "",
+        filepath: "",
+        error: null,
+        createdAt: Date.now(),
+    });
+
+    if (!ensureNativeConnection(settings)) {
+        const d = findDownload(id);
+        if (d) {
+            d.status = "error";
+            d.error = state.connectionError || bgT("disconnected");
+        }
+        updateBadge("!", "#dc2626");
+        await persistSessionState();
+        broadcastState();
+        return { ok: false, error: state.connectionError };
+    }
+
+    try {
+        port.postMessage({
+            type: "download",
+            id,
+            url: rawUrl,
+            preset,
+            ytdlpPath: settings.ytdlpPath,
+            downloadDir: settings.downloadDir,
+            ytdlpArgs: settings.ytdlpArgs,
+        });
+    } catch (err) {
+        const d = findDownload(id);
+        if (d) {
+            d.status = "error";
+            d.error = err?.message || bgT("disconnected");
+        }
+        updateBadge("!", "#dc2626");
+    }
+
+    updateBadge();
+    await persistSessionState();
+    broadcastState();
+    return { ok: true, id };
+}
+
+function setupContextMenus() {
+    const create = () => {
+        browser.contextMenus.create({
+            id: "ytdlp-download-link",
+            title: bgT("menuDownloadLink"),
+            contexts: ["link"],
+        });
+        browser.contextMenus.create({
+            id: "ytdlp-download-page",
+            title: bgT("menuDownloadPage"),
+            contexts: ["page", "video", "audio"],
+        });
+    };
+    const res = browser.contextMenus.removeAll(create);
+    if (res && typeof res.then === "function") {
+        // Firefox returns a Promise and ignores callback if omitted; avoid double-create.
+    }
+}
+
+browser.runtime.onInstalled.addListener(setupContextMenus);
+browser.runtime.onStartup.addListener(setupContextMenus);
+setupContextMenus();
+
+browser.contextMenus.onClicked.addListener(async (info, tab) => {
+    if (info.menuItemId === "ytdlp-download-link" && info.linkUrl) {
+        await startDownload(info.linkUrl);
+    } else if (info.menuItemId === "ytdlp-download-page") {
+        const targetUrl = info.srcUrl || info.pageUrl || tab?.url;
+        if (targetUrl) {
+            await startDownload(targetUrl);
+        }
     }
 });
+
+async function handleRuntimeMessage(message) {
+    switch (message.type) {
+            case "get-state": {
+                const settings = await getSettings();
+                if (!port) {
+                    ensureNativeConnection(settings);
+                }
+                return { state, settings };
+            }
+
+            case "download":
+                return startDownload(message.url, message.preset);
+
+            case "retry": {
+                const prev = findDownload(message.id);
+                if (!prev) return { ok: false };
+                return startDownload(prev.url, prev.preset);
+            }
+
+            case "cancel": {
+                if (port) {
+                    port.postMessage({ type: "cancel", id: message.id || "" });
+                }
+                return { ok: true };
+            }
+
+            case "dismiss": {
+                state.downloads = state.downloads.filter((d) => d.id !== message.id);
+                await persistSessionState();
+                broadcastState();
+                return { ok: true };
+            }
+
+            case "clear-history": {
+                state.downloads = state.downloads.filter(
+                    (d) => d.status === "starting" || d.status === "downloading"
+                );
+                state.connectionError = null;
+                await persistSessionState();
+                broadcastState();
+                return { ok: true };
+            }
+
+            case "open-folder": {
+                const settings = await getSettings();
+                if (ensureNativeConnection(settings)) {
+                    port.postMessage({ type: "open_folder", path: message.path || settings.downloadDir || "" });
+                }
+                return { ok: true };
+            }
+
+            case "check-update": {
+                const settings = await getSettings();
+                if (ensureNativeConnection(settings)) {
+                    port.postMessage({
+                        type: "check_update",
+                        ytdlpPath: settings.ytdlpPath,
+                        force: Boolean(message.force),
+                    });
+                    port.postMessage({ type: "check_connector_update" });
+                }
+                return { ok: true };
+            }
+
+            case "self-update": {
+                const settings = await getSettings();
+                if (ensureNativeConnection(settings)) {
+                    state.busyAction = "self-update";
+                    broadcastState();
+                    port.postMessage({ type: "self_update" });
+                }
+                return { ok: true };
+            }
+
+            case "setup-tools": {
+                const settings = await getSettings();
+                if (ensureNativeConnection(settings)) {
+                    state.busyAction = "setup-tools";
+                    broadcastState();
+                    port.postMessage({
+                        type: "setup_tools",
+                        ytdlpPath: settings.ytdlpPath,
+                        runtime: message.runtime || "",
+                    });
+                }
+                return { ok: true };
+            }
+
+            case "get-diagnostics": {
+                const settings = await getSettings();
+                if (!ensureNativeConnection(settings)) {
+                    return { error: state.connectionError || bgT("disconnected") };
+                }
+                return new Promise((resolve) => {
+                    const timer = setTimeout(() => {
+                        if (pendingDiagnosticsResolver) {
+                            pendingDiagnosticsResolver = null;
+                            resolve({ error: "Timed out waiting for diagnostics from native connector." });
+                        }
+                    }, 8000);
+                    pendingDiagnosticsResolver = (result) => {
+                        clearTimeout(timer);
+                        resolve(result);
+                    };
+                    port.postMessage({ type: "get_diagnostics", ytdlpPath: settings.ytdlpPath });
+                });
+            }
+
+            case "shutdown-native-app": {
+                if (port) {
+                    try {
+                        port.postMessage({ type: "shutdown" });
+                    } catch {
+                        // ignore
+                    }
+                    port = null;
+                }
+                state.connected = false;
+                broadcastState();
+                return { ok: true };
+            }
+
+            default:
+                return undefined;
+    }
+}
+
+// Use sendResponse + return true so async responses work identically in both Firefox and Chromium MV3.
+browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || message.type === "state-update") return false;
+    handleRuntimeMessage(message)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+});
+
+loadSessionState().then(() => updateBadge());

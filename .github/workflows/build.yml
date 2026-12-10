@@ -1,0 +1,68 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Run Go unit tests
+        working-directory: native
+        run: go test -v -race ./...
+
+      - name: Verify extension JS & JSON
+        run: |
+          bun --version
+          node --check extension/background.js
+          node --check extension/popup/popup.js
+          node --check extension/popup/i18n.js
+          node --check extension/options/options.js
+          node -e "for (const f of ['extension/manifest.json','extension/popup/locales/en.json','extension/popup/locales/pl.json']) JSON.parse(require('fs').readFileSync(f,'utf8'));"
+
+      - name: Install build dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Firefox & Chromium extensions + static native connectors
+        run: bun run build
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dlp-ext-dist
+          path: |
+            dist/*.xpi
+            dist/*.zip
+            dist/native/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.xpi
+            dist/*.zip
+            dist/native/*

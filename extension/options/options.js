@@ -1,68 +1,93 @@
+if (typeof globalThis.browser === 'undefined') {
+    globalThis.browser = globalThis.chrome;
+}
+
+import { loadTranslations, t } from '../popup/i18n.js';
+
 const ytdlpPathInput = document.getElementById('ytdlp-path');
+const downloadDirInput = document.getElementById('download-dir');
+const defaultPresetSelect = document.getElementById('default-preset');
 const ytdlpArgsInput = document.getElementById('ytdlp-args');
+const notificationsCheckbox = document.getElementById('notifications-enabled');
+const autoUpdateCheckbox = document.getElementById('auto-update-ytdlp');
 const statusElement = document.getElementById('status');
 const form = document.getElementById('options-form');
 const resetBtn = document.getElementById('reset-btn');
+const doctorBtn = document.getElementById('doctor-btn');
+const doctorOutput = document.getElementById('doctor-output');
 
-const DEFAULT_ARGS = '--newline --progress -o "%(title)s.%(ext)s"';
+const DEFAULTS = {
+    ytdlpPath: 'yt-dlp',
+    downloadDir: '',
+    defaultPreset: 'best',
+    ytdlpArgs: '',
+    notificationsEnabled: true,
+    autoUpdateYtdlp: true,
+};
 
-// Load settings from storage
-async function loadOptions() {
-    try {
-        const result = await browser.storage.local.get({
-            ytdlpPath: 'yt-dlp',
-            ytdlpArgs: DEFAULT_ARGS
-        });
-        ytdlpPathInput.value = result.ytdlpPath;
-        ytdlpArgsInput.value = result.ytdlpArgs;
-    } catch (error) {
-        console.error("Error loading options:", error);
-    }
+let statusTimer = null;
+
+function showStatus(msg) {
+    if (statusTimer) clearTimeout(statusTimer);
+    statusElement.textContent = msg;
+    statusElement.hidden = false;
+    statusTimer = setTimeout(() => {
+        statusElement.hidden = true;
+    }, 3000);
 }
 
-// Save settings to storage
+async function loadOptions() {
+    const result = await browser.storage.local.get(DEFAULTS);
+    ytdlpPathInput.value = result.ytdlpPath;
+    downloadDirInput.value = result.downloadDir;
+    defaultPresetSelect.value = result.defaultPreset;
+    ytdlpArgsInput.value = result.ytdlpArgs;
+    notificationsCheckbox.checked = Boolean(result.notificationsEnabled);
+    autoUpdateCheckbox.checked = Boolean(result.autoUpdateYtdlp);
+}
+
 async function saveOptions(e) {
     e.preventDefault();
-    try {
-        await browser.storage.local.set({
-            ytdlpPath: ytdlpPathInput.value.trim() || 'yt-dlp',
-            ytdlpArgs: ytdlpArgsInput.value.trim() || DEFAULT_ARGS
-        });
-        statusElement.textContent = 'Options saved!';
-        statusElement.style.display = 'block';
-        setTimeout(() => {
-            statusElement.style.display = 'none';
-            statusElement.textContent = '';
-        }, 2000);
-    } catch (error) {
-        console.error("Error saving options:", error);
-        statusElement.textContent = 'Error saving options.';
-        statusElement.style.display = 'block';
-    }
+    await browser.storage.local.set({
+        ytdlpPath: ytdlpPathInput.value.trim() || 'yt-dlp',
+        downloadDir: downloadDirInput.value.trim(),
+        defaultPreset: defaultPresetSelect.value || 'best',
+        ytdlpArgs: ytdlpArgsInput.value.trim(),
+        notificationsEnabled: notificationsCheckbox.checked,
+        autoUpdateYtdlp: autoUpdateCheckbox.checked,
+    });
+    showStatus(t('optionsSaved'));
 }
 
-// Reset settings to default
 async function resetOptions() {
-    if (confirm('Are you sure you want to reset all settings to their defaults?')) {
-        try {
-            ytdlpPathInput.value = 'yt-dlp';
-            ytdlpArgsInput.value = DEFAULT_ARGS;
-            await browser.storage.local.set({
-                ytdlpPath: 'yt-dlp',
-                ytdlpArgs: DEFAULT_ARGS
-            });
-            statusElement.textContent = 'Options reset to defaults.';
-            statusElement.style.display = 'block';
-            setTimeout(() => {
-                statusElement.style.display = 'none';
-                statusElement.textContent = '';
-            }, 2000);
-        } catch (error) {
-            console.error("Error resetting options:", error);
-        }
-    }
+    if (!confirm(t('resetConfirm'))) return;
+    await browser.storage.local.set(DEFAULTS);
+    await loadOptions();
+    showStatus(t('optionsReset'));
 }
 
-document.addEventListener('DOMContentLoaded', loadOptions);
+doctorBtn.addEventListener('click', async () => {
+    doctorOutput.hidden = false;
+    doctorOutput.textContent = '...';
+    const res = await browser.runtime.sendMessage({ type: 'get-diagnostics' });
+    const text = res?.error
+        ? `Error: ${res.error}`
+        : `${res.report}\n--- Recent Log ---\n${res.logTail}`;
+    doctorOutput.textContent = text;
+    try {
+        await navigator.clipboard.writeText(text);
+        showStatus(t('diagnosticsCopied'));
+    } catch {
+        // clipboard may be blocked in some contexts; output is still shown on screen
+    }
+});
+
 form.addEventListener('submit', saveOptions);
 resetBtn.addEventListener('click', resetOptions);
+
+async function init() {
+    await loadTranslations();
+    await loadOptions();
+}
+
+init();

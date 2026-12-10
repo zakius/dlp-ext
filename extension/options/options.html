@@ -3,40 +3,71 @@
 
 <head>
     <meta charset="UTF-8">
-    <title>yt-dlp Downloader Options</title>
+    <title data-i18n="optionsTitle"></title>
     <link rel="stylesheet" href="options.css">
 </head>
 
 <body>
     <div class="container">
-        <h1>Settings</h1>
+        <h1 data-i18n="optionsTitle"></h1>
         <form id="options-form">
             <div class="form-group">
-                <label for="ytdlp-path">Path to yt-dlp</label>
+                <label for="ytdlp-path" data-i18n="ytdlpPathLabel"></label>
                 <input type="text" id="ytdlp-path" placeholder="yt-dlp">
-                <p class="description">
-                    Full path to the yt-dlp executable. If it's in your system's PATH, you can just use "yt-dlp" or
-                    "yt-dlp.exe".
-                </p>
+                <p class="description" data-i18n="ytdlpPathDesc"></p>
             </div>
+
             <div class="form-group">
-                <label for="ytdlp-args">yt-dlp Arguments</label>
-                <textarea id="ytdlp-args" rows="4"></textarea>
-                <p class="description">
-                    Custom arguments for yt-dlp. The download URL will be appended automatically.
-                    <br>
-                    <strong>Warning:</strong> For progress reporting, you must include <code>--progress</code> and
-                    <code>--newline</code>.
-                </p>
+                <label for="download-dir" data-i18n="downloadDirLabel"></label>
+                <input type="text" id="download-dir" placeholder="~/Downloads">
+                <p class="description" data-i18n="downloadDirDesc"></p>
             </div>
+
+            <div class="form-group">
+                <label for="default-preset" data-i18n="defaultPresetLabel"></label>
+                <select id="default-preset">
+                    <option value="best" data-i18n="presetBest"></option>
+                    <option value="1080p" data-i18n="preset1080p"></option>
+                    <option value="audio" data-i18n="presetAudio"></option>
+                    <option value="custom" data-i18n="presetCustom"></option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="ytdlp-args" data-i18n="ytdlpArgsLabel"></label>
+                <textarea id="ytdlp-args" rows="3" placeholder="--cookies-from-browser firefox"></textarea>
+                <p class="description" data-i18n="ytdlpArgsDesc"></p>
+            </div>
+
+            <div class="form-group checkbox-group">
+                <label>
+                    <input type="checkbox" id="notifications-enabled">
+                    <span data-i18n="notificationsLabel"></span>
+                </label>
+            </div>
+
+            <div class="form-group checkbox-group">
+                <label>
+                    <input type="checkbox" id="auto-update-ytdlp">
+                    <span data-i18n="autoUpdateLabel"></span>
+                </label>
+            </div>
+
             <div class="buttons">
-                <button type="submit" id="save-btn">Save</button>
-                <button type="button" id="reset-btn">Reset to Defaults</button>
+                <button type="submit" id="save-btn" class="primary" data-i18n="save"></button>
+                <button type="button" id="reset-btn" data-i18n="resetDefaults"></button>
             </div>
         </form>
-        <div id="status"></div>
+
+        <div id="status" class="status" hidden></div>
+
+        <section class="diagnostics">
+            <h2 data-i18n="diagnosticsTitle"></h2>
+            <button type="button" id="doctor-btn" data-i18n="runDoctor"></button>
+            <pre id="doctor-output" hidden></pre>
+        </section>
     </div>
-    <script src="options.js"></script>
+    <script src="options.js" type="module"></script>
 </body>
 
 </html>
