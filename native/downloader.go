@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	progressPrefix         = "YTDLP_PROG|"
-	filePrefix             = "YTDLP_FILE|"
-	titlePrefix            = "YTDLP_TITLE|"
-	defaultOutputTemplate  = "%(title)s%(uploader_id,channel,uploader& - {}|)s - %(id)s.%(ext)s"
-	maxStderrBytes         = 32 << 10 // 32 KiB tail cap
+	progressPrefix        = "YTDLP_PROG|"
+	filePrefix            = "YTDLP_FILE|"
+	titlePrefix           = "YTDLP_TITLE|"
+	defaultOutputTemplate = "%(title)s%(uploader_id,channel,uploader& - {}|)s - %(id)s.%(ext)s"
+	maxStderrBytes        = 32 << 10 // 32 KiB tail cap
 )
 
 // ParseArgs splits a command-line argument string respecting single/double
