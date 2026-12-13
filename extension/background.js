@@ -727,23 +727,41 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
     return { ok: true, id };
 }
 
+// Startup calls this several times at once (top level, onStartup/onInstalled, after
+// settings load). Each rebuild waits for the previous one: two overlapping
+// removeAll-then-create runs both create after both removes, duplicating the IDs.
+let contextMenuRebuild = Promise.resolve();
+
 function setupContextMenus() {
-    const create = () => {
-        browser.contextMenus.create({
-            id: "ytdlp-download-link",
-            title: bgT("menuDownloadLink"),
-            contexts: ["link"],
-        });
-        browser.contextMenus.create({
-            id: "ytdlp-download-page",
-            title: bgT("menuDownloadPage"),
-            contexts: ["page", "video", "audio"],
-        });
-    };
-    const res = browser.contextMenus.removeAll(create);
-    if (res && typeof res.then === "function") {
-        // Firefox returns a Promise and ignores callback if omitted; avoid double-create.
-    }
+    contextMenuRebuild = contextMenuRebuild
+        .then(rebuildContextMenus)
+        .catch((err) => console.warn("context menu rebuild failed:", err));
+    return contextMenuRebuild;
+}
+
+async function rebuildContextMenus() {
+    await new Promise((resolve) => {
+        // Chromium calls the callback; Firefox may return a Promise instead.
+        const res = browser.contextMenus.removeAll(resolve);
+        if (res && typeof res.then === "function") res.then(resolve, resolve);
+    });
+    createContextMenu({
+        id: "ytdlp-download-link",
+        title: bgT("menuDownloadLink"),
+        contexts: ["link"],
+    });
+    createContextMenu({
+        id: "ytdlp-download-page",
+        title: bgT("menuDownloadPage"),
+        contexts: ["page", "video", "audio"],
+    });
+}
+
+function createContextMenu(props) {
+    browser.contextMenus.create(props, () => {
+        const err = browser.runtime.lastError;
+        if (err) console.warn(`context menu ${props.id}:`, err.message);
+    });
 }
 
 browser.runtime.onInstalled.addListener(setupContextMenus);
