@@ -54,6 +54,7 @@ All operations live in the single static binary:
 ## Features
 
 - Parallel downloads with live progress, speed, ETA, and toolbar badge
+- Fast starts: while Firefox is open, the connector keeps one idle, pre-loaded `yt-dlp` ready (about 70 MB of RAM), so a download starts in about 50 ms instead of about 0.5 s
 - Quick format presets in the popup (*Best*, *1080p*, *Audio MP3*, *Custom*)
 - Right-click context menu (*Download link with yt-dlp* / *Download page with yt-dlp*)
 - Persistent download state across popup close/reopen + optional desktop notifications
