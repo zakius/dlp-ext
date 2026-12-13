@@ -74,7 +74,7 @@ func runNativeHost() {
 
 	proto := NewProtocol(os.Stdin, os.Stdout)
 	manager := NewDownloadManager(proto)
-	defer manager.CancelAll()
+	defer manager.Close()
 
 	LogInfo("Native host started (version %s)", ConnectorVersion)
 
@@ -103,6 +103,7 @@ func runNativeHost() {
 				"tools":              tools,
 				"activeDownloads":    manager.ActiveIDs(),
 			})
+			manager.WarmSpare(ctx, tools)
 
 		case "download":
 			manager.Start(ctx, msg)
@@ -125,6 +126,9 @@ func runNativeHost() {
 			force := msg.Force
 			go func() {
 				res := UpdateAllTools(ctx, ytPath, force)
+				if res.Status == "updated" {
+					manager.WarmSpare(ctx, DetectToolsFast(ytPath))
+				}
 				_ = proto.Send(map[string]any{
 					"type":    "update_status",
 					"status":  res.Status,

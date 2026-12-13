@@ -206,17 +206,47 @@ type DownloadJob struct {
 	cancelled atomic.Bool
 }
 
+// setCmd records the yt-dlp process so Cancel can kill it, and reports whether the job was already cancelled.
+func (j *DownloadJob) setCmd(cmd *exec.Cmd) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.cmd = cmd
+	return j.cancelled.Load()
+}
+
 type DownloadManager struct {
-	proto *Protocol
-	mu    sync.Mutex
-	jobs  map[string]*DownloadJob
+	proto  *Protocol
+	mu     sync.Mutex
+	jobs   map[string]*DownloadJob
+	spares *sparePool
 }
 
 func NewDownloadManager(proto *Protocol) *DownloadManager {
 	return &DownloadManager{
-		proto: proto,
-		jobs:  make(map[string]*DownloadJob),
+		proto:  proto,
+		jobs:   make(map[string]*DownloadJob),
+		spares: newSparePool(),
 	}
+}
+
+// WarmSpare starts a warm yt-dlp for the next download, in the background.
+func (m *DownloadManager) WarmSpare(ctx context.Context, tools ToolsStatus) {
+	if !tools.Ytdlp.Found {
+		return
+	}
+	key, ok := makeSpareKey(tools.Ytdlp.Path)
+	if !ok {
+		return
+	}
+	go m.spares.Warm(ctx, key, spareFfmpegDir(tools))
+}
+
+// spareFfmpegDir is the --ffmpeg-location buildYtdlpArgs passes by default.
+func spareFfmpegDir(tools ToolsStatus) string {
+	if !tools.Ffmpeg.Found {
+		return ""
+	}
+	return filepath.Dir(tools.Ffmpeg.Path)
 }
 
 func defaultDownloadDir() string {
@@ -442,7 +472,12 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	m.jobs[id] = job
 	m.mu.Unlock()
 
-	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, cookieFile)
+	var sp *spare
+	if key, ok := makeSpareKey(resolvedYtdlp); ok {
+		sp = m.spares.Take(key)
+		go m.spares.Warm(parentCtx, key, spareFfmpegDir(tools))
+	}
+	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, cookieFile, sp)
 }
 
 func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, cookieFile string, playlist bool, rawURL string) []string {
@@ -509,7 +544,28 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 	return args
 }
 
-func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string, cookieFile string) {
+// startYtdlp starts a fresh yt-dlp process; the error text is what the user sees.
+func startYtdlp(ctx context.Context, ytdlpBin, downloadDir string, args []string) (*exec.Cmd, io.Reader, io.Reader, error) {
+	cmd := exec.CommandContext(ctx, ytdlpBin, args...)
+	cmd.Dir = downloadDir
+	cmd.Env = EnrichedEnv()
+	configureChildCmd(cmd)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to open stdout pipe: %v", err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to open stderr pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to start yt-dlp: %v", err)
+	}
+	return cmd, stdout, stderr, nil
+}
+
+func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string, cookieFile string, sp *spare) {
 	defer func() {
 		job.cancel()
 		if cookieFile != "" {
@@ -527,46 +583,46 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 		"url":  job.URL,
 	})
 
-	cmd := exec.CommandContext(ctx, ytdlpBin, args...)
-	cmd.Dir = downloadDir
-	cmd.Env = EnrichedEnv()
-	configureChildCmd(cmd)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	var (
+		cmd    *exec.Cmd
+		stdout io.Reader
+		stderr io.Reader
+	)
+	if sp != nil {
+		if job.setCmd(sp.cmd) {
+			sp.abandon()
+		} else if sp.start(downloadDir, args) {
+			LogInfo("Download %s runs in the warm yt-dlp", job.ID)
+			cmd, stdout, stderr = sp.cmd, sp.stdout, sp.stderr
+		} else if !job.cancelled.Load() {
+			LogWarn("Warm yt-dlp exited before starting download %s; starting yt-dlp directly", job.ID)
+		}
+	}
+	if cmd == nil && !job.cancelled.Load() {
+		var err error
+		cmd, stdout, stderr, err = startYtdlp(ctx, ytdlpBin, downloadDir, args)
+		if err != nil {
+			LogError("Failed to start yt-dlp for %s: %v", job.ID, err)
+			_ = m.proto.Send(map[string]any{
+				"type":  "download_error",
+				"id":    job.ID,
+				"error": err.Error(),
+			})
+			return
+		}
+		if job.setCmd(cmd) {
+			killProcessTree(cmd)
+		}
+	}
+	if cmd == nil {
+		LogInfo("Download %s cancelled", job.ID)
 		_ = m.proto.Send(map[string]any{
-			"type":  "download_error",
-			"id":    job.ID,
-			"error": fmt.Sprintf("failed to open stdout pipe: %v", err),
+			"type":      "download_error",
+			"id":        job.ID,
+			"cancelled": true,
+			"error":     "Download cancelled.",
 		})
 		return
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		_ = m.proto.Send(map[string]any{
-			"type":  "download_error",
-			"id":    job.ID,
-			"error": fmt.Sprintf("failed to open stderr pipe: %v", err),
-		})
-		return
-	}
-
-	if err := cmd.Start(); err != nil {
-		LogError("Failed to start yt-dlp for %s: %v", job.ID, err)
-		_ = m.proto.Send(map[string]any{
-			"type":  "download_error",
-			"id":    job.ID,
-			"error": fmt.Sprintf("failed to start yt-dlp: %v", err),
-		})
-		return
-	}
-
-	job.mu.Lock()
-	job.cmd = cmd
-	alreadyCancelled := job.cancelled.Load()
-	job.mu.Unlock()
-	if alreadyCancelled {
-		killProcessTree(cmd)
 	}
 
 	var (
@@ -702,4 +758,10 @@ func (m *DownloadManager) Cancel(id string) bool {
 
 func (m *DownloadManager) CancelAll() {
 	m.Cancel("")
+}
+
+// Close cancels all downloads and stops the warm yt-dlp.
+func (m *DownloadManager) Close() {
+	m.spares.Close()
+	m.CancelAll()
 }
