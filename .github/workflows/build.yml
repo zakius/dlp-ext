@@ -155,7 +155,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # Pages names a deployment after the commit and ignores a second one for the same
+      # commit. A release merges to main, then tags that merge commit; if the main push
+      # deployed first, the tag run's updates.json (with the new version) never goes live.
+      # So main skips the deploy while its manifest version has no release yet.
+      - name: Wait for the tag run when this version is unreleased
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p 'require("./extension/manifest.json").version')
+          if [ "$GITHUB_REF" = refs/heads/main ] && ! gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "v$version is not released yet; its tag run deploys Pages."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate Firefox updates.json from latest release
+        if: steps.gate.outputs.deploy == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -184,13 +202,16 @@ jobs:
           '
 
       - name: Setup Pages
+        if: steps.gate.outputs.deploy == 'true'
         uses: actions/configure-pages@v6
 
       - name: Upload Pages artifact
+        if: steps.gate.outputs.deploy == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: docs
 
       - name: Deploy to GitHub Pages
+        if: steps.gate.outputs.deploy == 'true'
         id: deployment
         uses: actions/deploy-pages@v5
