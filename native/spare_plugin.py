@@ -34,12 +34,27 @@ def _warm_up(ffmpeg_dir):
             FFmpegPostProcessor._ffmpeg_location.reset(token)
 
 
+def _shorten_reads():
+    # yt-dlp prints one progress line per read, and sizes reads to take about 1 s (up to 4 MiB),
+    # so below ~4 MB/s the popup updated about once a second. Size them for 0.1 s instead,
+    # keeping yt-dlp's small first reads, growth limits and 4 MiB ceiling. --no-resize-buffer still
+    # turns resizing off.
+    from yt_dlp.downloader.common import FileDownloader
+
+    stock = FileDownloader.best_block_size
+    FileDownloader.best_block_size = staticmethod(lambda elapsed_time, bytes_: stock(elapsed_time * 10, bytes_))
+
+
 def _serve():
     ffmpeg_dir = os.environ.pop('YTDLP_CONNECTOR_FFMPEG_DIR', '')
     try:
         _warm_up(ffmpeg_dir)
     except Exception:
         pass  # A cache left cold only costs the job the time it would have cost anyway.
+    try:
+        _shorten_reads()
+    except Exception:
+        pass  # yt-dlp changed; progress keeps its stock cadence.
 
     sys.stdout.write('YTDLP_SPARE|ready\n')
     sys.stdout.flush()
