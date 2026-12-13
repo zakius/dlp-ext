@@ -18,10 +18,12 @@ import (
 
 // fakeYtdlp acts like yt-dlp for the connector: one progress line and a file line. Started as a
 // spare it first does the spare handshake. FAKE_SPARE=noready fails like a yt-dlp without
-// --plugin-dirs; FAKE_SPARE=die exits after reading the job. Each run appends "spare" or "cold" to FAKE_YTDLP_LOG.
+// --plugin-dirs; FAKE_SPARE=hang never gets ready; FAKE_SPARE=die exits after reading the job.
+// Each run appends "spare" or "cold" to FAKE_YTDLP_LOG.
 const fakeYtdlp = `#!/bin/sh
 if [ "$YTDLP_CONNECTOR_SPARE" = 1 ]; then
 	if [ "$FAKE_SPARE" = noready ]; then echo "yt-dlp: error: no such option: --plugin-dirs" >&2; exit 2; fi
+	if [ "$FAKE_SPARE" = hang ]; then exec sleep 600; fi
 	echo "YTDLP_SPARE|ready"
 	IFS= read -r job || exit 0
 	if [ "$FAKE_SPARE" = die ]; then exit 3; fi
@@ -40,13 +42,16 @@ type testHost struct {
 	dir  string
 }
 
-// newTestHost runs a DownloadManager whose messages arrive on msgs, with HOME and the
-// config dir in a temp dir so the log and the spare plugin stay out of the real HOME.
+// newTestHost runs a DownloadManager whose messages arrive on msgs, with the home and config
+// dirs in a temp dir so the log and the spare plugin stay out of the real ones.
 func newTestHost(t *testing.T) *testHost {
 	t.Helper()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("APPDATA", filepath.Join(tmp, "config"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "local"))
 	r, w := io.Pipe()
 	h := &testHost{m: NewDownloadManager(NewProtocol(nil, w)), msgs: make(chan map[string]any, 100), dir: filepath.Join(tmp, "dl")}
 	go func() {
@@ -190,6 +195,41 @@ func TestBuildWithoutSpareSupportIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestHungSpareIsKilledAndNotRetried(t *testing.T) {
+	bin, log := writeFakeYtdlp(t, "hang")
+	h := newTestHost(t)
+	h.m.spares.readyTimeout = 200 * time.Millisecond
+	h.m.WarmSpare(context.Background(), DetectToolsFast(bin))
+	if s := h.waitSpare(t, nil); s.ready {
+		t.Fatal("hung spare reported ready")
+	}
+	if msg := h.download(t, bin, "http://127.0.0.1:1/a.mp4", "a"); msg["type"] != "download_complete" {
+		t.Fatalf("got %v", msg)
+	}
+	if runs := readRuns(t, log); runs != "cold" {
+		t.Fatalf("runs = %q, want one cold run", runs)
+	}
+	time.Sleep(100 * time.Millisecond)
+	h.m.spares.mu.Lock()
+	defer h.m.spares.mu.Unlock()
+	if h.m.spares.current != nil || len(h.m.spares.failed) != 1 {
+		t.Fatalf("current = %v, failed = %v: want the hung build marked failed", h.m.spares.current, h.m.spares.failed)
+	}
+}
+
+// An idle spare must exit by itself when the connector closes: a PyInstaller build that is
+// killed leaves its unpacked files behind.
+func TestClosedSpareExitsOnItsOwn(t *testing.T) {
+	bin, _ := writeFakeYtdlp(t, "")
+	h := newTestHost(t)
+	h.m.WarmSpare(context.Background(), DetectToolsFast(bin))
+	s := h.waitSpare(t, nil)
+	h.m.Close()
+	if st := s.cmd.ProcessState; st == nil || !st.Success() {
+		t.Fatalf("spare after Close: %v, want a clean exit", st)
+	}
+}
+
 func TestSpareOfReplacedYtdlpIsNotUsed(t *testing.T) {
 	bin, log := writeFakeYtdlp(t, "")
 	h := newTestHost(t)
@@ -212,8 +252,9 @@ func TestSpareOfReplacedYtdlpIsNotUsed(t *testing.T) {
 }
 
 // TestRealYtdlpSpare runs a download through a warm spare of a real yt-dlp (set YTDLP_TEST_BIN,
-// or have yt-dlp on PATH). It checks that the job honors the user's config file and plugins,
-// as a fresh yt-dlp would.
+// or have yt-dlp on PATH). It checks that the job honors the user's config file, plugins (loaded
+// once, by the job) and the options of a wrapper script set as the yt-dlp path, as a fresh
+// yt-dlp would.
 func TestRealYtdlpSpare(t *testing.T) {
 	bin := os.Getenv("YTDLP_TEST_BIN")
 	if bin == "" {
@@ -238,11 +279,21 @@ func TestRealYtdlpSpare(t *testing.T) {
 	_ = os.WriteFile(plugin, []byte("open("+strconvQuote(marker)+", 'a').write('x')\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(cfg, "config"), []byte("--write-info-json\n--no-update\n"), 0o644)
 
-	h.m.WarmSpare(context.Background(), DetectToolsFast(bin))
+	run := bin
+	wrapperMarker := filepath.Join(t.TempDir(), "wrapper-option")
+	if runtime.GOOS != "windows" {
+		run = filepath.Join(t.TempDir(), "yt-dlp-wrapper")
+		script := "#!/bin/sh\nexec " + shellQuote(bin) + " --exec " + shellQuote("touch "+shellQuote(wrapperMarker)) + " \"$@\"\n"
+		if err := os.WriteFile(run, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.m.WarmSpare(context.Background(), DetectToolsFast(run))
 	if s := h.waitSpare(t, nil); !s.ready {
 		t.Fatal("real yt-dlp spare did not get ready")
 	}
-	msg := h.download(t, bin, srv.URL+"/clip.mp4", "real")
+	msg := h.download(t, run, srv.URL+"/clip.mp4", "real")
 	if msg["type"] != "download_complete" {
 		t.Fatalf("got %v", msg)
 	}
@@ -256,9 +307,18 @@ func TestRealYtdlpSpare(t *testing.T) {
 	if infos, _ := filepath.Glob(filepath.Join(h.dir, "*.info.json")); len(infos) != 1 {
 		t.Fatalf("user config not honored: info.json files %v", infos)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("user plugin not loaded: %v", err)
+	if loads, _ := os.ReadFile(marker); string(loads) != "x" {
+		t.Fatalf("user plugin loaded %d times, want once", len(loads))
 	}
+	if runtime.GOOS != "windows" {
+		if _, err := os.Stat(wrapperMarker); err != nil {
+			t.Fatalf("wrapper's --exec option not honored: %v", err)
+		}
+	}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func strconvQuote(s string) string {

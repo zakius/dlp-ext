@@ -28,6 +28,8 @@ var sparePluginSource []byte
 const (
 	spareReadyLine  = "YTDLP_SPARE|ready"
 	spareAcceptLine = "YTDLP_SPARE|accept"
+	// spareExitGrace is how long a discarded spare gets to exit on its own before it is killed.
+	spareExitGrace = 2 * time.Second
 )
 
 // spareKey identifies the yt-dlp build a spare runs. A changed size or mtime means yt-dlp was
@@ -62,10 +64,13 @@ type sparePool struct {
 	current *spare
 	failed  map[spareKey]bool // builds whose spare never got ready, e.g. yt-dlp too old for --plugin-dirs
 	closed  bool
+	// readyTimeout bounds a warm-up that hangs (normally under 1 s); the spare is then killed
+	// and counts as failed.
+	readyTimeout time.Duration
 }
 
 func newSparePool() *sparePool {
-	return &sparePool{failed: make(map[spareKey]bool)}
+	return &sparePool{failed: make(map[spareKey]bool), readyTimeout: 30 * time.Second}
 }
 
 // Warm starts a spare for key unless one is already running for it or this build can't run one.
@@ -90,9 +95,11 @@ func (p *sparePool) Warm(ctx context.Context, key spareKey, ffmpegDir string) {
 }
 
 func (p *sparePool) watchHandshake(s *spare) {
+	hang := time.AfterFunc(p.readyTimeout, func() { killProcessTree(s.cmd) })
 	for {
 		line, err := s.stdout.ReadString('\n')
 		if strings.TrimRight(line, "\r\n") == spareReadyLine {
+			hang.Stop()
 			s.ready = true
 			close(s.handshake)
 			return
@@ -101,6 +108,7 @@ func (p *sparePool) watchHandshake(s *spare) {
 			break
 		}
 	}
+	timedOut := !hang.Stop()
 	close(s.handshake)
 	stderr, _ := io.ReadAll(io.LimitReader(s.stderr, maxStderrBytes))
 	_ = s.cmd.Wait()
@@ -110,7 +118,11 @@ func (p *sparePool) watchHandshake(s *spare) {
 	if s.discarded {
 		return
 	}
-	LogWarn("Warm yt-dlp exited before getting ready; downloads start yt-dlp directly: %s", strings.TrimSpace(decodeOSBytes(stderr)))
+	what := "exited before getting ready"
+	if timedOut {
+		what = fmt.Sprintf("was not ready after %v", p.readyTimeout)
+	}
+	LogWarn("Warm yt-dlp %s; downloads start yt-dlp directly: %s", what, strings.TrimSpace(decodeOSBytes(stderr)))
 	p.failed[s.key] = true
 	if p.current == s {
 		p.current = nil
@@ -138,13 +150,19 @@ func (p *sparePool) Take(key spareKey) *spare {
 	return s
 }
 
+// Close discards the spare and waits until it has exited, so none outlives the connector.
 func (p *sparePool) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.closed = true
-	if p.current != nil {
-		p.current.discard()
-		p.current = nil
+	s := p.current
+	p.current = nil
+	var exited <-chan struct{}
+	if s != nil {
+		exited = s.discard()
+	}
+	p.mu.Unlock()
+	if exited != nil {
+		<-exited
 	}
 }
 
@@ -153,7 +171,8 @@ func startSpare(ctx context.Context, key spareKey, ffmpegDir string) (*spare, er
 	if err != nil {
 		return nil, fmt.Errorf("write plugin: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, key.path, "--ignore-config", "--plugin-dirs", pluginDir)
+	// spare_plugin.py looks for exactly these options: keep the two in step.
+	cmd := exec.CommandContext(ctx, key.path, "--ignore-config", "--no-plugin-dirs", "--plugin-dirs", pluginDir)
 	cmd.Env = append(EnrichedEnv(), "YTDLP_CONNECTOR_SPARE=1", "YTDLP_CONNECTOR_FFMPEG_DIR="+ffmpegDir)
 	configureChildCmd(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -237,16 +256,22 @@ func (s *spare) abandon() {
 	_ = s.cmd.Wait()
 }
 
-// discard is abandon for a spare still in the pool (caller holds sparePool.mu): it doesn't block.
-// A spare whose handshake failed is reaped by watchHandshake instead.
-func (s *spare) discard() {
+// discard ends a spare still in the pool (caller holds sparePool.mu) without blocking. Closing
+// stdin lets the spare exit on its own once it is warm, so a PyInstaller build deletes its
+// unpacked files (a kill leaves them in the temp folder on Windows). A spare still running after
+// spareExitGrace is killed. The returned channel closes once the spare has exited.
+func (s *spare) discard() <-chan struct{} {
 	s.discarded = true
 	_ = s.stdin.Close()
-	killProcessTree(s.cmd)
+	exited := make(chan struct{})
 	go func() {
+		kill := time.AfterFunc(spareExitGrace, func() { killProcessTree(s.cmd) })
 		<-s.handshake
 		if s.ready {
 			_ = s.cmd.Wait()
-		}
+		} // else its stdout has closed, and watchHandshake reaps it.
+		kill.Stop()
+		close(exited)
 	}()
+	return exited
 }

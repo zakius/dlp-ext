@@ -1,8 +1,10 @@
 # yt-dlp plugin that turns a yt-dlp process into a warm spare for ytdlp-connector (see spare.go).
 #
-# The connector starts `yt-dlp --ignore-config --plugin-dirs <dir>` with YTDLP_CONNECTOR_SPARE=1.
-# yt-dlp imports this module while loading plugins, after its own imports and option parsing,
-# which is the only hook that also runs inside the PyInstaller builds. The module then:
+# The connector starts `yt-dlp --ignore-config --no-plugin-dirs --plugin-dirs <dir>` with
+# YTDLP_CONNECTOR_SPARE=1, so the spare loads this plugin and none of the user's: their config,
+# read later by the job, decides about those. yt-dlp imports this module while loading plugins,
+# after its own imports and option parsing, which is the only hook that also runs inside the
+# PyInstaller builds. The module then:
 #   1. warms the caches a first download fills (extractor URL regexes, generic extractor, ffmpeg version),
 #   2. prints "YTDLP_SPARE|ready" and waits for one JSON line {"cwd": ..., "args": [...]} on stdin,
 #   3. prints "YTDLP_SPARE|accept" and runs yt_dlp.main() on those args as a fresh process would.
@@ -13,6 +15,15 @@ import json
 import os
 import sys
 import traceback
+
+# The connector's options for a spare, followed by the plugin directory. A wrapper script set as
+# the yt-dlp path may add its own options around them; the job's arguments replace exactly these four.
+_SPARE_OPTIONS = ['--ignore-config', '--no-plugin-dirs', '--plugin-dirs']
+
+
+def _spare_options_at(argv):
+    found = [i for i in range(1, len(argv) - 3) if argv[i:i + 3] == _SPARE_OPTIONS]
+    return found[0] if len(found) == 1 else None
 
 
 def _warm_up(ffmpeg_dir):
@@ -46,6 +57,11 @@ def _shorten_reads():
 
 
 def _serve():
+    at = _spare_options_at(sys.argv)
+    if at is None:
+        # Unsure where the job's arguments go: the connector then starts yt-dlp directly.
+        sys.stderr.write(f'yt-dlp spare: the connector options are not in {sys.argv[1:]!r} exactly once\n')
+        os._exit(3)
     ffmpeg_dir = os.environ.pop('YTDLP_CONNECTOR_FFMPEG_DIR', '')
     try:
         _warm_up(ffmpeg_dir)
@@ -71,7 +87,12 @@ def _serve():
     # Forget the yt_dlp_plugins packages found through our --plugin-dirs, so the job's own plugin
     # loading searches the user's plugin directories as a fresh process would.
     importlib.invalidate_caches()
-    sys.argv = [sys.argv[0], *job['args']]
+    spare_args = sys.argv[1:]
+    sys.argv = [*sys.argv[:at], *job['args'], *sys.argv[at + 4:]]
+    # yt-dlp restarts itself from sys.orig_argv after an update; give it the job's arguments too.
+    orig = getattr(sys, 'orig_argv', [])
+    if orig[-len(spare_args):] == spare_args:
+        sys.orig_argv = [*orig[:-len(spare_args)], *sys.argv[1:]]
 
     sys.stdout.write('YTDLP_SPARE|accept\n')
     sys.stdout.flush()
