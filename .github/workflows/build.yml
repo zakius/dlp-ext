@@ -46,6 +46,7 @@ jobs:
       - name: Verify extension JS & JSON
         run: |
           node --check extension/background.js
+          node --check extension/fallbacks.js
           node --check extension/popup/popup.js
           node --check extension/popup/i18n.js
           node --check extension/options/options.js
