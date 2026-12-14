@@ -21,9 +21,7 @@
     "tabHide"
   ],
   "optional_permissions": [
-    "cookies",
-    "http://*/*",
-    "https://*/*"
+    "cookies"
   ],
   "host_permissions": [
     "<all_urls>"
