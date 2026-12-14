@@ -21,6 +21,7 @@ const optionsBtn = document.getElementById('options-btn');
 let selectedPreset = 'best';
 let currentTabUrl = '';
 let currentTabCookieStoreId = '';
+let currentTabId;
 let toastTimer = null;
 let platformInfo = { os: 'linux', arch: 'x86-64' };
 let currentSettings = {};
@@ -303,6 +304,13 @@ function formatDownloadError(item) {
     return raw;
 }
 
+// How a download got past yt-dlp failing on its own (background.js runFallbacks).
+const FALLBACK_LABEL_KEYS = {
+    page: { trying: 'tryingPage', via: 'viaPage' },
+    captured: { trying: 'tryingCaptured', via: 'viaCaptured' },
+    fresh: { trying: 'tryingFresh', via: 'viaFresh' },
+};
+
 function renderDownloads(downloads) {
     downloadsListEl.textContent = '';
 
@@ -328,8 +336,9 @@ function renderDownloads(downloads) {
         meta.className = 'dl-meta';
 
         const left = document.createElement('span');
+        const fallback = FALLBACK_LABEL_KEYS[item.method];
         if (item.status === 'starting') {
-            left.textContent = t('statusStarting');
+            left.textContent = t(fallback ? fallback.trying : 'statusStarting');
         } else if (item.status === 'downloading') {
             const pct = Math.round(item.percent || 0);
             left.textContent = `${t('statusDownloading')} ${pct}%`;
@@ -354,6 +363,7 @@ function renderDownloads(downloads) {
             const pKey = PRESET_LABEL_KEYS[item.preset];
             parts.push(pKey ? t(pKey) : item.preset);
         }
+        if (fallback && item.status !== 'starting' && item.status !== 'error') parts.push(t(fallback.via));
         if (item.status === 'downloading' && item.speed) parts.push(item.speed);
         if (item.status === 'downloading' && item.eta) parts.push(`${t('etaLabel')} ${item.eta}`);
         right.textContent = parts.join(' · ');
@@ -504,6 +514,7 @@ async function triggerDownload(playlist = false) {
         preset: selectedPreset,
         playlist,
         cookieStoreId: currentTabCookieStoreId,
+        tabId: currentTabId,
     });
     if (res?.duplicate) {
         showToast(t('alreadyDownloading'));
@@ -574,6 +585,7 @@ async function init() {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });
         const url = tabs[0]?.url || '';
         currentTabCookieStoreId = tabs[0]?.cookieStoreId || '';
+        currentTabId = tabs[0]?.id;
         if (url.startsWith('http://') || url.startsWith('https://')) {
             currentTabUrl = url;
             downloadBtn.disabled = false;

@@ -99,11 +99,18 @@ func (h *testHost) waitSpare(t *testing.T, not *spare) *spare {
 
 func (h *testHost) download(t *testing.T, ytdlp, url, id string) map[string]any {
 	t.Helper()
-	h.m.Start(context.Background(), &IncomingMessage{Type: "download", ID: id, URL: url, YtdlpPath: ytdlp, DownloadDir: h.dir})
+	return h.run(t, &IncomingMessage{Type: "download", ID: id, URL: url, YtdlpPath: ytdlp})
+}
+
+// run starts req, downloading into the host's dir, and waits for its outcome.
+func (h *testHost) run(t *testing.T, req *IncomingMessage) map[string]any {
+	t.Helper()
+	req.DownloadDir = h.dir
+	h.m.Start(context.Background(), req)
 	for {
 		select {
 		case msg := <-h.msgs:
-			if msg["id"] == id && (msg["type"] == "download_complete" || msg["type"] == "download_error") {
+			if msg["id"] == req.ID && (msg["type"] == "download_complete" || msg["type"] == "download_error") {
 				return msg
 			}
 		case <-time.After(60 * time.Second):

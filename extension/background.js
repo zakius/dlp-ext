@@ -1,6 +1,10 @@
 if (typeof globalThis.browser === "undefined") {
     globalThis.browser = globalThis.chrome;
 }
+// Firefox loads fallbacks.js from the manifest; a Chromium service worker loads it here.
+if (typeof importScripts === "function") {
+    importScripts("fallbacks.js");
+}
 
 const NATIVE_HOST_NAME = "ytdlp_connector";
 const MIN_CONNECTOR_VERSION = "2.0.0";
@@ -294,7 +298,8 @@ function ensureNativeConnection(settings) {
 
         let hadActive = false;
         for (const d of state.downloads) {
-            if (d.status === "starting" || d.status === "downloading") {
+            // A fallback being prepared isn't in the connector; it fails or starts on its own.
+            if ((d.status === "starting" && !d.preparing) || d.status === "downloading") {
                 hadActive = true;
                 d.status = "error";
                 d.error = errMsg;
@@ -538,36 +543,22 @@ function handleNativeMessage(msg) {
 
         case "download_error": {
             const d = findDownload(msg.id);
-            if (d) {
-                d.status = msg.cancelled ? "cancelled" : "error";
-                d.errorCode = msg.code || "";
-                d.accessError = Boolean(msg.accessError);
-                d.error = msg.cancelled ? null : (msg.error || "");
+            // A cancel can cross a failure the connector already sent.
+            if (d?.cancelRequested) msg.cancelled = true;
+            // Errors with a code come from the connector (no yt-dlp, bad options), and local ones
+            // (disk, post-processing, no network) from this machine: no other way to the media helps.
+            if (d && !msg.cancelled && !msg.code && !msg.localError && d.fallbackSteps?.length > 0) {
+                runFallbacks(d, { error: msg.error || "", accessError: Boolean(msg.accessError) });
+                break;
+            }
+            if (d && msg.cancelled) {
+                d.status = "cancelled";
+                d.error = null;
                 d.speed = "";
                 d.eta = "";
-
-                if (!msg.cancelled && d.accessError && !d.usedCookies) {
-                    getSettings().then(async (settings) => {
-                        if (settings.cookieMode === "auto") {
-                            const cookieText = await exportNetscapeCookies(d.url, d.cookieStoreId);
-                            if (cookieText) {
-                                // Remove failed attempt and immediately retry once with cookies.
-                                state.downloads = state.downloads.filter((x) => x.id !== d.id);
-                                await startDownload(d.url, d.preset, {
-                                    useCookies: true,
-                                    cookieStoreId: d.cookieStoreId,
-                                    cookiesText: cookieText,
-                                });
-                                return;
-                            }
-                        }
-                        maybeNotify(bgT("notifFailed"), `${d.title || d.url}${d.error ? `\n${d.error}` : ""}`);
-                    });
-                } else if (!msg.cancelled) {
-                    getSettings().then(() => {
-                        maybeNotify(bgT("notifFailed"), `${d.title || d.url}${d.error ? `\n${d.error}` : ""}`);
-                    });
-                }
+            } else if (d) {
+                d.errorCode = msg.code || "";
+                failDownload(d, d.firstFailure || { error: msg.error || "", accessError: Boolean(msg.accessError) });
             }
             updateBadge(msg.cancelled ? null : "!", "#dc2626");
             persistSessionState();
@@ -631,6 +622,41 @@ async function exportNetscapeCookies(rawUrl, cookieStoreId) {
     }
 }
 
+// Marks d failed, then offers or uses cookies as the cookie setting says.
+function failDownload(d, failure) {
+    d.status = "error";
+    d.accessError = Boolean(failure.accessError);
+    d.error = failure.error || "";
+    d.speed = "";
+    d.eta = "";
+    updateBadge("!", "#dc2626");
+    if (d.accessError && !d.usedCookies) {
+        getSettings().then(async (settings) => {
+            if (settings.cookieMode === "auto") {
+                const cookieText = await exportNetscapeCookies(d.url, d.cookieStoreId);
+                if (cookieText) {
+                    // Remove failed attempt and immediately retry once with cookies.
+                    state.downloads = state.downloads.filter((x) => x.id !== d.id);
+                    await startDownload(d.url, d.preset, {
+                        useCookies: true,
+                        playlist: Boolean(d.playlist),
+                        cookieStoreId: d.cookieStoreId,
+                        cookiesText: cookieText,
+                        tabId: d.tabId,
+                    });
+                    return;
+                }
+            }
+            maybeNotify(bgT("notifFailed"), `${d.title || d.url}${d.error ? `\n${d.error}` : ""}`);
+        });
+    } else {
+        // bgT needs the UI language, which getSettings loads.
+        getSettings().then(() => {
+            maybeNotify(bgT("notifFailed"), `${d.title || d.url}${d.error ? `\n${d.error}` : ""}`);
+        });
+    }
+}
+
 function isValidHttpUrl(raw) {
     try {
         const u = new URL(raw);
@@ -651,6 +677,8 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
     const useCookies = Boolean(options.useCookies);
     const playlist = Boolean(options.playlist);
     const cookieStoreId = options.cookieStoreId || "";
+    const tabId = options.tabId ?? null;
+    const sourceTab = tabId == null ? null : await browser.tabs.get(tabId).catch(() => null);
 
     // Duplicate click guard: avoid spawning two yt-dlp jobs for the same active URL/preset.
     const dup = state.downloads.find(
@@ -685,6 +713,11 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
         accessError: false,
         usedCookies: useCookies && Boolean(cookiesText),
         cookieStoreId,
+        tabId,
+        incognito: Boolean(sourceTab?.incognito), // a fallback must not load the page outside it
+        method: useCookies ? "cookies" : "plain",
+        // Only the cookie setting sends cookies; a download that has them needs no fallbacks.
+        fallbackSteps: useCookies ? [] : [...FALLBACK_STEPS],
         createdAt: Date.now(),
     });
 
@@ -700,31 +733,69 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
         return { ok: false, error: state.connectionError };
     }
 
-    try {
-        port.postMessage({
-            type: "download",
-            id,
-            url: rawUrl,
-            preset,
-            playlist,
-            ytdlpPath: settings.ytdlpPath,
-            downloadDir: settings.downloadDir,
-            ytdlpArgs: settings.ytdlpArgs,
-            cookies: cookiesText || undefined,
-        });
-    } catch (err) {
-        const d = findDownload(id);
-        if (d) {
-            d.status = "error";
-            d.error = err?.message || bgT("disconnected");
-        }
-        updateBadge("!", "#dc2626");
-    }
-
+    sendToConnector(findDownload(id), settings, { url: rawUrl, cookies: cookiesText });
     updateBadge();
     await persistSessionState();
     broadcastState();
     return { ok: true, id };
+}
+
+// Starts one yt-dlp run for download d. job.url is d.url, or a media URL a fallback found.
+function sendToConnector(d, settings, job) {
+    try {
+        port.postMessage({
+            type: "download",
+            id: d.id,
+            url: job.url,
+            preset: d.preset,
+            playlist: d.playlist,
+            ytdlpPath: settings.ytdlpPath,
+            downloadDir: settings.downloadDir,
+            ytdlpArgs: settings.ytdlpArgs,
+            cookies: job.cookies || undefined,
+            pageHtml: job.pageHtml || undefined,
+            pageUrl: job.pageUrl || undefined,
+            headers: job.headers,
+            title: job.title || undefined,
+        });
+    } catch (err) {
+        d.status = "error";
+        d.error = err?.message || bgT("disconnected");
+        updateBadge("!", "#dc2626");
+    }
+}
+
+// yt-dlp failed on d: try the next fallback step that has something to offer (see fallbacks.js),
+// and report the first failure once none is left.
+async function runFallbacks(d, failure) {
+    d.firstFailure = d.firstFailure || failure;
+    Object.assign(d, { status: "starting", percent: 0, speed: "", eta: "", preparing: true });
+    const isCancelled = () => {
+        const current = findDownload(d.id);
+        return current !== d || d.status !== "starting" || !d.preparing;
+    };
+    while (d.fallbackSteps.length > 0) {
+        d.method = d.fallbackSteps.shift();
+        updateBadge();
+        persistSessionState();
+        broadcastState();
+        const job = await prepareFallback(d.method, d, isCancelled);
+        if (isCancelled()) return;
+        if (!job) continue;
+        const settings = await getSettings();
+        if (isCancelled()) return;
+        if (!ensureNativeConnection(settings)) break;
+        delete d.preparing;
+        sendToConnector(d, settings, job);
+        persistSessionState();
+        broadcastState();
+        return;
+    }
+    delete d.preparing;
+    d.method = "plain";
+    failDownload(d, d.firstFailure);
+    persistSessionState();
+    broadcastState();
 }
 
 // Startup calls this several times at once (top level, onStartup/onInstalled, after
@@ -770,12 +841,13 @@ setupContextMenus();
 
 browser.contextMenus.onClicked.addListener(async (info, tab) => {
     const cookieStoreId = tab?.cookieStoreId || "";
+    const tabId = tab?.id;
     if (info.menuItemId === "ytdlp-download-link" && info.linkUrl) {
-        await startDownload(info.linkUrl, null, { cookieStoreId });
+        await startDownload(info.linkUrl, null, { cookieStoreId, tabId });
     } else if (info.menuItemId === "ytdlp-download-page") {
         const targetUrl = info.srcUrl || info.pageUrl || tab?.url;
         if (targetUrl) {
-            await startDownload(targetUrl, null, { cookieStoreId });
+            await startDownload(targetUrl, null, { cookieStoreId, tabId });
         }
     }
 });
@@ -794,6 +866,7 @@ async function handleRuntimeMessage(message) {
                 return startDownload(message.url, message.preset, {
                     playlist: Boolean(message.playlist),
                     cookieStoreId: message.cookieStoreId || "",
+                    tabId: message.tabId,
                 });
 
             case "retry": {
@@ -802,6 +875,7 @@ async function handleRuntimeMessage(message) {
                 return startDownload(prev.url, prev.preset, {
                     playlist: Boolean(prev.playlist),
                     cookieStoreId: prev.cookieStoreId || "",
+                    tabId: prev.tabId,
                 });
             }
 
@@ -813,10 +887,22 @@ async function handleRuntimeMessage(message) {
                     useCookies: true,
                     playlist: Boolean(prev.playlist),
                     cookieStoreId: prev.cookieStoreId || "",
+                    tabId: prev.tabId,
                 });
             }
 
             case "cancel": {
+                const d = findDownload(message.id);
+                if (d?.preparing) {
+                    // A fallback is being prepared, not running in the connector; it sees this and stops.
+                    delete d.preparing;
+                    d.status = "cancelled";
+                    updateBadge();
+                    await persistSessionState();
+                    broadcastState();
+                    return { ok: true };
+                }
+                if (d) d.cancelRequested = true;
                 if (port) {
                     port.postMessage({ type: "cancel", id: message.id || "" });
                 }

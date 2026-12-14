@@ -56,29 +56,46 @@ func getNativeHostDir() (string, error) {
 	}
 }
 
+// getChromiumHostDirs lists where Chromium-based browsers look for native hosts: the well-known
+// browsers, plus every browser profile found in the config folder, so forks with their own folder
+// (oganesson, Helium, Thorium...) find the connector too. A browser keeps "Local State" and a
+// "Default" profile in its folder; Electron apps keep "Local State" without one.
 func getChromiumHostDirs() []string {
 	home := getHomeDir()
+	var base string
+	var known []string
 	switch runtime.GOOS {
 	case "linux":
-		return []string{
-			filepath.Join(home, ".config", "google-chrome", "NativeMessagingHosts"),
-			filepath.Join(home, ".config", "chromium", "NativeMessagingHosts"),
-			filepath.Join(home, ".config", "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
-			filepath.Join(home, ".config", "microsoft-edge", "NativeMessagingHosts"),
-			filepath.Join(home, ".config", "vivaldi", "NativeMessagingHosts"),
-		}
+		base = filepath.Join(home, ".config")
+		known = []string{"google-chrome", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "vivaldi"}
 	case "darwin":
-		base := filepath.Join(home, "Library", "Application Support")
-		return []string{
-			filepath.Join(base, "Google", "Chrome", "NativeMessagingHosts"),
-			filepath.Join(base, "Chromium", "NativeMessagingHosts"),
-			filepath.Join(base, "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
-			filepath.Join(base, "Microsoft Edge", "NativeMessagingHosts"),
-			filepath.Join(base, "Vivaldi", "NativeMessagingHosts"),
-		}
+		base = filepath.Join(home, "Library", "Application Support")
+		known = []string{"Google/Chrome", "Chromium", "BraveSoftware/Brave-Browser", "Microsoft Edge", "Vivaldi"}
 	default:
 		return nil
 	}
+	var dirs []string
+	seen := map[string]bool{}
+	add := func(browserDir string) {
+		dir := filepath.Join(browserDir, "NativeMessagingHosts")
+		if !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, name := range known {
+		add(filepath.Join(base, filepath.FromSlash(name)))
+	}
+	for _, pattern := range []string{"*/Local State", "*/*/Local State"} {
+		states, _ := filepath.Glob(filepath.Join(base, pattern))
+		for _, state := range states {
+			browserDir := filepath.Dir(state)
+			if info, err := os.Stat(filepath.Join(browserDir, "Default")); err == nil && info.IsDir() {
+				add(browserDir)
+			}
+		}
+	}
+	return dirs
 }
 
 func installedBinaryName() string {
