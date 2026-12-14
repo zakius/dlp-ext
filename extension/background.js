@@ -555,6 +555,7 @@ function handleNativeMessage(msg) {
                                 state.downloads = state.downloads.filter((x) => x.id !== d.id);
                                 await startDownload(d.url, d.preset, {
                                     useCookies: true,
+                                    playlist: Boolean(d.playlist),
                                     cookieStoreId: d.cookieStoreId,
                                     cookiesText: cookieText,
                                 });
