@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -216,10 +217,11 @@ func (j *DownloadJob) setCmd(cmd *exec.Cmd) bool {
 }
 
 type DownloadManager struct {
-	proto  *Protocol
-	mu     sync.Mutex
-	jobs   map[string]*DownloadJob
-	spares *sparePool
+	proto   *Protocol
+	mu      sync.Mutex
+	jobs    map[string]*DownloadJob
+	running sync.WaitGroup // runJob goroutines, so Close can let them remove their files
+	spares  *sparePool
 }
 
 func NewDownloadManager(proto *Protocol) *DownloadManager {
@@ -315,6 +317,44 @@ func IsAccessError(stderr string) bool {
 		}
 	}
 	return false
+}
+
+// IsLocalError returns true when yt-dlp failed on this machine's side (disk, post-processing,
+// no network) rather than on getting to the media, so another way to the media can't help.
+func IsLocalError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	needles := []string{
+		"postprocessing:",
+		"no space left",
+		"errno 28",
+		"permission denied",
+		"read-only file system",
+		"network is unreachable",
+		"temporary failure in name resolution",
+	}
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// Headers that carry a login. The extension leaves them out too; the connector makes sure, since
+// only the cookie setting may give yt-dlp credentials.
+var credentialHeaders = map[string]bool{"cookie": true, "authorization": true, "proxy-authorization": true}
+
+// removeStaleJobFiles removes cookie and page files that a connector killed mid-job left behind.
+// Only old ones: another browser's connector may be running a job with its own right now.
+func removeStaleJobFiles() {
+	for _, pattern := range []string{"ytdlp-cookies-*.txt", "ytdlp-page-*"} {
+		paths, _ := filepath.Glob(filepath.Join(os.TempDir(), pattern))
+		for _, path := range paths {
+			if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+				_ = os.RemoveAll(path)
+			}
+		}
+	}
 }
 
 func removeAll(paths []string) {
@@ -456,7 +496,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	var pagePluginDir string
 	if req.PageHTML != "" {
 		var err error
-		if pagePluginDir, err = writePagePlugin(req.URL, req.PageHTML); err != nil {
+		if pagePluginDir, err = writePagePlugin(req.URL, req.PageURL, req.PageHTML); err != nil {
 			LogWarn("Download %s fetches the page itself: cannot write the browser's copy: %v", id, err)
 		}
 	}
@@ -509,6 +549,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		sp = m.spares.Take(key)
 		go m.spares.Warm(parentCtx, key, spareFfmpegDir(tools))
 	}
+	m.running.Add(1)
 	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, jobFiles, sp)
 }
 
@@ -523,6 +564,14 @@ type ytdlpJob struct {
 	Title               string            // for a bare media URL, which has no title of its own
 	Playlist            bool
 	URL                 string
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }
 
 func buildYtdlpArgs(j ytdlpJob) []string {
@@ -586,12 +635,16 @@ func buildYtdlpArgs(j ytdlpJob) []string {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		args = append(args, "--add-header", name+":"+j.Headers[name])
+		if !credentialHeaders[strings.ToLower(name)] {
+			args = append(args, "--add-header", name+":"+j.Headers[name])
+		}
 	}
-	if j.Title != "" {
-		// A literal template: --parse-metadata splits FROM:TO at the first unescaped colon.
-		literal := strings.NewReplacer("%", "%%", ":", `\:`).Replace(j.Title)
-		args = append(args, "--parse-metadata", "pre_process:"+literal+":%(title)s")
+	if title := truncateRunes(j.Title, 200); title != "" {
+		// --parse-metadata FROM:TO reads a bare word as a field name and splits at the first
+		// unescaped colon, so the title goes in brackets with its colons escaped, and the TO
+		// regex takes it back out.
+		literal := strings.NewReplacer("%", "%%", ":", `\:`).Replace(title)
+		args = append(args, "--parse-metadata", `pre_process:[`+literal+`]:^\[(?P<title>.+)\]$`)
 	}
 
 	// Pass detected JS runtime if user didn't explicitly configure --js-runtimes.
@@ -630,12 +683,19 @@ func startYtdlp(ctx context.Context, ytdlpBin, downloadDir string, args []string
 }
 
 func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string, jobFiles []string, sp *spare) {
+	// The outcome goes out only after the job is gone: the extension may start its next attempt,
+	// under the same ID, as soon as it reads a failure.
+	var outcome map[string]any
 	defer func() {
 		job.cancel()
 		removeAll(jobFiles)
 		m.mu.Lock()
 		delete(m.jobs, job.ID)
 		m.mu.Unlock()
+		if outcome != nil {
+			_ = m.proto.Send(outcome)
+		}
+		m.running.Done()
 	}()
 
 	LogInfo("Starting download %s: %s (dir=%s)", job.ID, job.URL, downloadDir)
@@ -665,11 +725,11 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 		cmd, stdout, stderr, err = startYtdlp(ctx, ytdlpBin, downloadDir, args)
 		if err != nil {
 			LogError("Failed to start yt-dlp for %s: %v", job.ID, err)
-			_ = m.proto.Send(map[string]any{
+			outcome = map[string]any{
 				"type":  "download_error",
 				"id":    job.ID,
 				"error": err.Error(),
-			})
+			}
 			return
 		}
 		if job.setCmd(cmd) {
@@ -678,12 +738,12 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 	}
 	if cmd == nil {
 		LogInfo("Download %s cancelled", job.ID)
-		_ = m.proto.Send(map[string]any{
+		outcome = map[string]any{
 			"type":      "download_error",
 			"id":        job.ID,
 			"cancelled": true,
 			"error":     "Download cancelled.",
-		})
+		}
 		return
 	}
 
@@ -756,12 +816,12 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 
 	if job.cancelled.Load() {
 		LogInfo("Download %s cancelled", job.ID)
-		_ = m.proto.Send(map[string]any{
+		outcome = map[string]any{
 			"type":      "download_error",
 			"id":        job.ID,
 			"cancelled": true,
 			"error":     "Download cancelled.",
-		})
+		}
 		return
 	}
 
@@ -772,23 +832,24 @@ func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin
 			errText = waitErr.Error()
 		}
 		LogError("Download %s failed: %s", job.ID, errText)
-		_ = m.proto.Send(map[string]any{
+		outcome = map[string]any{
 			"type":        "download_error",
 			"id":          job.ID,
 			"error":       errText,
 			"accessError": IsAccessError(errText),
-		})
+			"localError":  IsLocalError(errText),
+		}
 		return
 	}
 
 	LogInfo("Download %s completed (alreadyExists=%v): %s", job.ID, alreadyExists, finalPath)
-	_ = m.proto.Send(map[string]any{
+	outcome = map[string]any{
 		"type":          "download_complete",
 		"id":            job.ID,
 		"title":         lastTitle,
 		"filepath":      finalPath,
 		"alreadyExists": alreadyExists,
-	})
+	}
 }
 
 func (m *DownloadManager) Cancel(id string) bool {
@@ -826,4 +887,14 @@ func (m *DownloadManager) CancelAll() {
 func (m *DownloadManager) Close() {
 	m.spares.Close()
 	m.CancelAll()
+	// Cancelled jobs remove their cookie and page files on the way out; give them a moment.
+	done := make(chan struct{})
+	go func() {
+		m.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
 }

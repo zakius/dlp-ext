@@ -72,6 +72,7 @@ func runNativeHost() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	removeStaleJobFiles()
 	proto := NewProtocol(os.Stdin, os.Stdout)
 	manager := NewDownloadManager(proto)
 	defer manager.Close()
@@ -90,6 +91,9 @@ func runNativeHost() {
 				"type":  "status",
 				"error": fmt.Sprintf("Failed to read message: %v", err),
 			})
+			if errors.Is(err, errMessageTooLarge) {
+				continue
+			}
 			return
 		}
 

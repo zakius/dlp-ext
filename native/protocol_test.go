@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 	"testing"
@@ -99,5 +100,24 @@ func TestProtocolConcurrentSends(t *testing.T) {
 	}
 	if count != workers {
 		t.Fatalf("expected %d frames, got %d", workers, count)
+	}
+}
+
+func TestOversizedMessageIsSkipped(t *testing.T) {
+	var in bytes.Buffer
+	big := make([]byte, maxIncomingMessageBytes+1)
+	_ = binary.Write(&in, binary.LittleEndian, uint32(len(big)))
+	in.Write(big)
+	next := []byte(`{"type":"hello"}`)
+	_ = binary.Write(&in, binary.LittleEndian, uint32(len(next)))
+	in.Write(next)
+
+	p := NewProtocol(&in, io.Discard)
+	if _, err := p.ReadMessage(); !errors.Is(err, errMessageTooLarge) {
+		t.Fatalf("got %v, want errMessageTooLarge", err)
+	}
+	msg, err := p.ReadMessage()
+	if err != nil || msg.Type != "hello" {
+		t.Fatalf("next message: %v, %v", msg, err)
 	}
 }

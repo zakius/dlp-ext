@@ -10,16 +10,20 @@ import (
 //go:embed page_plugin.py
 var pagePluginSource []byte
 
-// writePagePlugin puts page_plugin.py and the browser's copy of the page into a new directory
-// of their own, laid out for `--plugin-dirs <dir>`. A spare runs one job and a cold start is one
-// process, so each job loads its own page. The caller removes the directory when the job ends.
-func writePagePlugin(pageURL, html string) (string, error) {
+// writePagePlugin puts page_plugin.py and the browser's copy of the page (fetched from pageURL,
+// ending up at finalURL after redirects) into a new directory of their own, laid out for
+// `--plugin-dirs <dir>`. A spare runs one job and a cold start is one process, so each job loads
+// its own page. The caller removes the directory when the job ends.
+func writePagePlugin(pageURL, finalURL, html string) (string, error) {
 	dir, err := os.MkdirTemp("", "ytdlp-page-*")
 	if err != nil {
 		return "", err
 	}
 	extractorDir := filepath.Join(dir, "ytdlp_connector_page", "yt_dlp_plugins", "extractor")
-	page, err := json.Marshal(map[string]string{"url": pageURL, "html": html})
+	if finalURL == "" {
+		finalURL = pageURL
+	}
+	page, err := json.Marshal(map[string]string{"url": pageURL, "finalUrl": finalURL, "html": html})
 	if err == nil {
 		err = os.MkdirAll(extractorDir, 0o700)
 	}

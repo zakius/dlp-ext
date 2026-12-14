@@ -38,7 +38,8 @@ def _request_webpage(self, url_or_request, *args, data=None, query=None, **kwarg
     if data is None and body is None and method == 'GET' and _page_key(url) == _page_url:
         self.to_screen('Using the page as the browser loaded it')
         headers = {'Content-Type': 'text/html; charset=utf-8'}
-        return Response(io.BytesIO(_page_body), _page['url'], headers, status=200)
+        # The URL the browser ended up at, so links in the page resolve as they did there.
+        return Response(io.BytesIO(_page_body), _page['finalUrl'], headers, status=200)
     return _stock_request_webpage(self, url_or_request, *args, data=data, query=query, **kwargs)
 
 
