@@ -17,19 +17,21 @@ const (
 
 // IncomingMessage represents any message sent from the Firefox extension.
 type IncomingMessage struct {
-	Type        string `json:"type"`
-	ID          string `json:"id,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Preset      string `json:"preset,omitempty"`
-	YtdlpPath   string `json:"ytdlpPath,omitempty"`
-	DownloadDir string `json:"downloadDir,omitempty"`
-	YtdlpArgs   string `json:"ytdlpArgs,omitempty"`
-	Cookies     string `json:"cookies,omitempty"`
-	PageHTML    string `json:"pageHtml,omitempty"` // the browser's copy of URL; see page_plugin.py
-	Playlist    bool   `json:"playlist,omitempty"`
-	Path        string `json:"path,omitempty"`
-	Runtime     string `json:"runtime,omitempty"`
-	Force       bool   `json:"force,omitempty"`
+	Type        string            `json:"type"`
+	ID          string            `json:"id,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Preset      string            `json:"preset,omitempty"`
+	YtdlpPath   string            `json:"ytdlpPath,omitempty"`
+	DownloadDir string            `json:"downloadDir,omitempty"`
+	YtdlpArgs   string            `json:"ytdlpArgs,omitempty"`
+	Cookies     string            `json:"cookies,omitempty"`
+	PageHTML    string            `json:"pageHtml,omitempty"` // the browser's copy of URL; see page_plugin.py
+	Headers     map[string]string `json:"headers,omitempty"`  // sent with every request yt-dlp makes
+	Title       string            `json:"title,omitempty"`    // title for a bare media URL
+	Playlist    bool              `json:"playlist,omitempty"`
+	Path        string            `json:"path,omitempty"`
+	Runtime     string            `json:"runtime,omitempty"`
+	Force       bool              `json:"force,omitempty"`
 }
 
 // Protocol handles 4-byte little-endian length-prefixed JSON framing over stdio.

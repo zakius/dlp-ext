@@ -304,6 +304,13 @@ function formatDownloadError(item) {
     return raw;
 }
 
+// How a download got past yt-dlp failing on its own (background.js runFallbacks).
+const FALLBACK_LABEL_KEYS = {
+    page: { trying: 'tryingPage', via: 'viaPage' },
+    captured: { trying: 'tryingCaptured', via: 'viaCaptured' },
+    fresh: { trying: 'tryingFresh', via: 'viaFresh' },
+};
+
 function renderDownloads(downloads) {
     downloadsListEl.textContent = '';
 
@@ -329,8 +336,9 @@ function renderDownloads(downloads) {
         meta.className = 'dl-meta';
 
         const left = document.createElement('span');
+        const fallback = FALLBACK_LABEL_KEYS[item.method];
         if (item.status === 'starting') {
-            left.textContent = t('statusStarting');
+            left.textContent = t(fallback ? fallback.trying : 'statusStarting');
         } else if (item.status === 'downloading') {
             const pct = Math.round(item.percent || 0);
             left.textContent = `${t('statusDownloading')} ${pct}%`;
@@ -355,6 +363,7 @@ function renderDownloads(downloads) {
             const pKey = PRESET_LABEL_KEYS[item.preset];
             parts.push(pKey ? t(pKey) : item.preset);
         }
+        if (fallback && item.status !== 'starting' && item.status !== 'error') parts.push(t(fallback.via));
         if (item.status === 'downloading' && item.speed) parts.push(item.speed);
         if (item.status === 'downloading' && item.eta) parts.push(`${t('etaLabel')} ${item.eta}`);
         right.textContent = parts.join(' · ');

@@ -99,6 +99,8 @@ async function buildExtensions() {
     const chromiumManifest = structuredClone(baseManifest);
     delete chromiumManifest.browser_specific_settings;
     chromiumManifest.background = { service_worker: 'background.js' };
+    // tabHide is Firefox-only; Chromium loads the page again in a minimized window instead.
+    chromiumManifest.permissions = baseManifest.permissions.filter((p) => p !== 'tabHide');
     chromiumManifest.optional_permissions = ['cookies'];
     chromiumManifest.optional_host_permissions = ['http://*/*', 'https://*/*'];
     // Public RSA key (no private key needed) deriving fixed Chromium extension ID: pppkojhiibifapofajmalniikgomljnm

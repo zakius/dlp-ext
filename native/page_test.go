@@ -77,3 +77,38 @@ func TestRealYtdlpUsesBrowserPage(t *testing.T) {
 		t.Fatalf("page copies left behind: %v", left)
 	}
 }
+
+// TestRealYtdlpMediaWithBrowserHeaders downloads a bare media URL the way the extension sends
+// one its player requested: with the headers the browser sent, which the server checks, and the
+// page's title, which the URL lacks.
+func TestRealYtdlpMediaWithBrowserHeaders(t *testing.T) {
+	bin := os.Getenv("YTDLP_TEST_BIN")
+	if bin == "" {
+		var err error
+		if bin, err = exec.LookPath("yt-dlp"); err != nil {
+			t.Skip("no yt-dlp on PATH and YTDLP_TEST_BIN unset")
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Referer") != "https://site.invalid/watch/1" || r.Header.Get("X-Player-Token") != "t0k" {
+			http.Error(w, "hotlinking", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write(make([]byte, 64<<10))
+	}))
+	defer srv.Close()
+
+	h := newTestHost(t)
+	msg := h.run(t, &IncomingMessage{
+		Type: "download", ID: "media", URL: srv.URL + "/v/stream.mp4?sig=1", YtdlpPath: bin,
+		Headers: map[string]string{"Referer": "https://site.invalid/watch/1", "X-Player-Token": "t0k"},
+		Title:   `Odc. 5: 100% "Łódź"`,
+	})
+	if msg["type"] != "download_complete" {
+		t.Fatalf("got %v", msg)
+	}
+	if name := filepath.Base(msg["filepath"].(string)); !strings.HasPrefix(name, `Odc. 5： 100% ＂Łódź＂`) && !strings.HasPrefix(name, `Odc. 5: 100% "Łódź"`) {
+		t.Fatalf("file name %q does not carry the page title", name)
+	}
+}

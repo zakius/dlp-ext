@@ -57,7 +57,7 @@ All operations live in the single static binary:
 - Fast starts: while Firefox is open, the connector keeps one idle, pre-loaded `yt-dlp` ready (about 70 MB of RAM), so a download starts in about 50 ms instead of about 0.5 s
 - Quick format presets in the popup (*Best*, *1080p*, *Audio MP3*, *Custom*)
 - Right-click context menu (*Download link with yt-dlp* / *Download page with yt-dlp*)
-- Pages you're logged in to: the extension fetches the page from inside your tab, with your browser's cookies, and hands that copy to `yt-dlp`. Sites that put signed media links in their markup then download without exporting any cookies; `yt-dlp` still makes its other requests (APIs, the media itself) on its own
+- Downloads without your cookies when yt-dlp alone can't get in: after a failed attempt the extension retries with the page as your browser gets it, then with the media the page's player requested, then by reloading the page in a hidden tab for fresh links. yt-dlp gets your browser's headers but never your cookies; only the cookie setting can send those. `e2e/` tests each step in headless Firefox and Chromium
 - Persistent download state across popup close/reopen + optional desktop notifications
 - Automatic `PATH` enrichment and JS runtime detection (`deno` → `quickjs` → `node`)
 - Non-blocking daily `yt-dlp` update check (gracefully skips package-manager installs)

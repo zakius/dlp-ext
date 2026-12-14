@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -468,7 +469,18 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	}
 
 	tools := DetectToolsFast(resolvedYtdlp)
-	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, cookieFile, pagePluginDir, req.Playlist, req.URL)
+	args := buildYtdlpArgs(ytdlpJob{
+		Preset:        req.Preset,
+		DownloadDir:   downloadDir,
+		CustomArgs:    customArgs,
+		Tools:         tools,
+		CookieFile:    cookieFile,
+		PagePluginDir: pagePluginDir,
+		Headers:       req.Headers,
+		Title:         req.Title,
+		Playlist:      req.Playlist,
+		URL:           req.URL,
+	})
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	job := &DownloadJob{
@@ -500,7 +512,21 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, jobFiles, sp)
 }
 
-func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, cookieFile, pagePluginDir string, playlist bool, rawURL string) []string {
+// ytdlpJob is what one yt-dlp run gets from the connector, apart from the yt-dlp binary.
+type ytdlpJob struct {
+	Preset, DownloadDir string
+	CustomArgs          []string // the user's own options, from settings
+	Tools               ToolsStatus
+	CookieFile          string            // cookies exported from the browser, if any
+	PagePluginDir       string            // the browser's copy of the page, see page.go
+	Headers             map[string]string // the browser's headers, sent on every request
+	Title               string            // for a bare media URL, which has no title of its own
+	Playlist            bool
+	URL                 string
+}
+
+func buildYtdlpArgs(j ytdlpJob) []string {
+	preset, downloadDir, customArgs, tools := j.Preset, j.DownloadDir, j.CustomArgs, j.Tools
 	args := []string{
 		"--no-quiet",
 		"--no-simulate",
@@ -520,7 +546,7 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 		args = append(args, "--trim-filenames", "180")
 	}
 	if !hasAnyFlag(customArgs, "--no-playlist", "--yes-playlist") {
-		if playlist {
+		if j.Playlist {
 			args = append(args, "--yes-playlist")
 		} else {
 			args = append(args, "--no-playlist")
@@ -546,13 +572,26 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 		args = append(args, customArgs...)
 	}
 
-	if cookieFile != "" && !hasAnyFlag(customArgs, "--cookies", "--cookies-from-browser") {
-		args = append(args, "--cookies", cookieFile)
+	if j.CookieFile != "" && !hasAnyFlag(customArgs, "--cookies", "--cookies-from-browser") {
+		args = append(args, "--cookies", j.CookieFile)
 	}
 
 	// After the user's arguments, so a --no-plugin-dirs there doesn't drop it.
-	if pagePluginDir != "" {
-		args = append(args, "--plugin-dirs", pagePluginDir)
+	if j.PagePluginDir != "" {
+		args = append(args, "--plugin-dirs", j.PagePluginDir)
+	}
+	names := make([]string, 0, len(j.Headers))
+	for name := range j.Headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		args = append(args, "--add-header", name+":"+j.Headers[name])
+	}
+	if j.Title != "" {
+		// A literal template: --parse-metadata splits FROM:TO at the first unescaped colon.
+		literal := strings.NewReplacer("%", "%%", ":", `\:`).Replace(j.Title)
+		args = append(args, "--parse-metadata", "pre_process:"+literal+":%(title)s")
 	}
 
 	// Pass detected JS runtime if user didn't explicitly configure --js-runtimes.
@@ -565,7 +604,7 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 		args = append(args, "--ffmpeg-location", filepath.Dir(tools.Ffmpeg.Path))
 	}
 
-	args = append(args, "--", rawURL)
+	args = append(args, "--", j.URL)
 	return args
 }
 

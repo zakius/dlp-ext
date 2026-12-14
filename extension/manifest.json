@@ -16,12 +16,17 @@
     "activeTab",
     "contextMenus",
     "notifications",
-    "scripting"
+    "scripting",
+    "webRequest",
+    "tabHide"
   ],
   "optional_permissions": [
     "cookies",
     "http://*/*",
     "https://*/*"
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ],
   "action": {
     "default_icon": {
@@ -39,7 +44,8 @@
   },
   "background": {
     "scripts": [
-      "background.js"
+      "background.js",
+      "fallbacks.js"
     ]
   },
   "browser_specific_settings": {
