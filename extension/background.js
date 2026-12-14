@@ -298,7 +298,8 @@ function ensureNativeConnection(settings) {
 
         let hadActive = false;
         for (const d of state.downloads) {
-            if (d.status === "starting" || d.status === "downloading") {
+            // A fallback being prepared isn't in the connector; it fails or starts on its own.
+            if ((d.status === "starting" && !d.preparing) || d.status === "downloading") {
                 hadActive = true;
                 d.status = "error";
                 d.error = errMsg;
@@ -542,8 +543,11 @@ function handleNativeMessage(msg) {
 
         case "download_error": {
             const d = findDownload(msg.id);
-            // Errors with a code come from the connector (no yt-dlp, bad options): no fallback helps.
-            if (d && !msg.cancelled && !msg.code && d.fallbackSteps?.length > 0) {
+            // A cancel can cross a failure the connector already sent.
+            if (d?.cancelRequested) msg.cancelled = true;
+            // Errors with a code come from the connector (no yt-dlp, bad options), and local ones
+            // (disk, post-processing, no network) from this machine: no other way to the media helps.
+            if (d && !msg.cancelled && !msg.code && !msg.localError && d.fallbackSteps?.length > 0) {
                 runFallbacks(d, { error: msg.error || "", accessError: Boolean(msg.accessError) });
                 break;
             }
@@ -674,6 +678,7 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
     const playlist = Boolean(options.playlist);
     const cookieStoreId = options.cookieStoreId || "";
     const tabId = options.tabId ?? null;
+    const sourceTab = tabId == null ? null : await browser.tabs.get(tabId).catch(() => null);
 
     // Duplicate click guard: avoid spawning two yt-dlp jobs for the same active URL/preset.
     const dup = state.downloads.find(
@@ -709,6 +714,7 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
         usedCookies: useCookies && Boolean(cookiesText),
         cookieStoreId,
         tabId,
+        incognito: Boolean(sourceTab?.incognito), // a fallback must not load the page outside it
         method: useCookies ? "cookies" : "plain",
         // Only the cookie setting sends cookies; a download that has them needs no fallbacks.
         fallbackSteps: useCookies ? [] : [...FALLBACK_STEPS],
@@ -748,6 +754,7 @@ function sendToConnector(d, settings, job) {
             ytdlpArgs: settings.ytdlpArgs,
             cookies: job.cookies || undefined,
             pageHtml: job.pageHtml || undefined,
+            pageUrl: job.pageUrl || undefined,
             headers: job.headers,
             title: job.title || undefined,
         });
@@ -776,6 +783,7 @@ async function runFallbacks(d, failure) {
         if (isCancelled()) return;
         if (!job) continue;
         const settings = await getSettings();
+        if (isCancelled()) return;
         if (!ensureNativeConnection(settings)) break;
         delete d.preparing;
         sendToConnector(d, settings, job);
@@ -894,6 +902,7 @@ async function handleRuntimeMessage(message) {
                     broadcastState();
                     return { ok: true };
                 }
+                if (d) d.cancelRequested = true;
                 if (port) {
                     port.postMessage({ type: "cancel", id: message.id || "" });
                 }

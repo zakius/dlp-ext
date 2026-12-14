@@ -11,6 +11,9 @@ PAGES = {
     '/markup': ('Markup clip', '<video controls src="/media/a.mp4?token=page-token"></video>', True),
     # A script builds the link and the server checks the Referer: the captured step.
     '/player': ('Player clip', "<script>fetch('/media/' + 'b.mp4?sig=' + 'player-sig')</script>", True),
+    # In-page navigation: a video plays, the URL changes, another plays. The download is the second.
+    '/spa': ('Spa clip', "<script>fetch('/media/old.mp4?sig=old').then(() => {"
+             " history.pushState(null, '', '/spa2'); setTimeout(() => fetch('/media/' + 'b.mp4?sig=' + 'player-sig'), 500); })</script>", True),
     # A script fetches a link that expires: the fresh step, once the tab's own link has expired.
     '/fresh': ('Fresh clip', "<script>fetch('/media/c.mp4?t=' + Date.now())</script>", True),
 }
@@ -28,8 +31,8 @@ class Site(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'text/html')
             self.end_headers()
             self.wfile.write(b'<title>Logged in</title>logged in')
-        elif url.path in PAGES:
-            title, body, needs_login = PAGES[url.path]
+        elif url.path in PAGES or url.path == '/spa2':
+            title, body, needs_login = PAGES['/spa' if url.path == '/spa2' else url.path]
             if needs_login and not logged_in:
                 return self.send_error(403, 'Log in first')
             self.send_response(200)
@@ -38,8 +41,10 @@ class Site(BaseHTTPRequestHandler):
             self.wfile.write(f'<html><head><title>{title}</title></head><body>{body}</body></html>'.encode())
         elif url.path == '/media/a.mp4' and query.get('token') == ['page-token']:
             self.send_media()
+        elif url.path == '/media/old.mp4' and query.get('sig') == ['old']:
+            self.send_media()
         elif url.path == '/media/b.mp4' and query.get('sig') == ['player-sig'] \
-                and (self.headers.get('Referer') or '').endswith('/player'):
+                and (self.headers.get('Referer') or '').endswith(('/player', '/spa', '/spa2')):
             self.send_media()
         elif url.path == '/media/c.mp4' and abs(time.time() * 1000 - int(query.get('t', ['0'])[0])) < TOKEN_LIFETIME_S * 1000:
             self.send_media()

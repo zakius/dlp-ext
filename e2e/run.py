@@ -9,12 +9,15 @@ from selenium import webdriver
 
 SITE = 'http://127.0.0.1:8000'
 FIREFOX = os.environ.get('E2E_BROWSER', 'firefox') == 'firefox'
-# page, seconds to leave it open first (to let its link expire), the step expected to succeed
+# page to open, seconds to leave it open first (to let its link expire), the step expected to
+# succeed, and the file it must download. A page may move itself to another URL (pushState):
+# the download is of the URL the tab shows then.
 CASES = [
-    ('/public', 0, 'plain'),
-    ('/markup', 0, 'page'),
-    ('/player', 0, 'captured'),
-    ('/fresh', 12, 'fresh'),
+    ('/public', 0, 'plain', 'public'),
+    ('/markup', 0, 'page', 'markup'),
+    ('/player', 0, 'captured', 'b.mp4'),
+    ('/spa', 0, 'captured', 'b.mp4'),
+    ('/fresh', 12, 'fresh', 'c.mp4'),
 ]
 
 if FIREFOX:
@@ -76,11 +79,11 @@ def leftovers():
 
 
 failures = []
-for path, linger, expected in CASES:
-    url = SITE + path
+for path, linger, expected, expected_file in CASES:
     driver.switch_to.window(site_tab)
-    driver.get(url)
+    driver.get(SITE + path)
     time.sleep(2 + linger)
+    url = driver.current_url
     started = ext(
         '''const [url] = arguments;
         const tab = (await api.tabs.query({})).find((t) => t.url === url); // patterns take no port
@@ -100,7 +103,8 @@ for path, linger, expected in CASES:
     left = leftovers()
     summary = {k: item.get(k) for k in ('status', 'method', 'title', 'filepath', 'error')} if item else None
     print(f'{path}: {summary}; left open: {left}', flush=True)
-    if not item or item['status'] != 'complete' or item.get('method') != expected or left:
+    if (not item or item['status'] != 'complete' or item.get('method') != expected or left
+            or expected_file not in (item.get('filepath') or '')):
         failures.append(path)
 
 driver.quit()
