@@ -97,6 +97,8 @@ let pendingDiagnosticsResolver = null;
 let didCheckUpdateThisSession = false;
 let didCheckConnectorUpdateThisSession = false;
 let manualConnectorCheckPending = false;
+// Set when the connector exited during a self-update without its result; hello_ack reports the outcome.
+let versionBeforeLostSelfUpdate = "";
 
 let state = {
     connected: false,
@@ -313,6 +315,18 @@ function ensureNativeConnection(settings) {
         updateBadge(hadActive ? "!" : null, "#dc2626");
         persistSessionState();
         broadcastState();
+
+        // The connector exits right after a self-update, and Firefox on Windows can drop
+        // its last message (self_update_result) when the pipe closes. Reconnect here so
+        // hello_ack from the new binary ends the update instead of leaving it busy forever.
+        if (wasSelfUpdating) {
+            setTimeout(async () => {
+                if (state.busyAction !== "self-update") return; // self_update_result arrived and reconnected
+                state.busyAction = null;
+                versionBeforeLostSelfUpdate = state.connectorInfo?.version || "";
+                ensureNativeConnection(await getSettings());
+            }, 700);
+        }
     });
 
     try {
@@ -349,9 +363,20 @@ function handleNativeMessage(msg) {
                 clearTimeout(helloWatchdogTimer);
                 helloWatchdogTimer = null;
             }
+            if (versionBeforeLostSelfUpdate && compareSemver(msg.version, versionBeforeLostSelfUpdate) > 0) {
+                state.updateStatus = {
+                    status: "updated",
+                    code: "connector_updated",
+                    version: msg.version,
+                    message: `Connector updated to v${msg.version}.`,
+                    at: Date.now(),
+                };
+            }
+            versionBeforeLostSelfUpdate = "";
             state.connected = true;
             state.connectionError = null;
             state.busyAction = null;
+            state.busyProgress = null;
             state.connectorInfo = {
                 version: msg.version,
                 defaultDownloadDir: msg.defaultDownloadDir,
