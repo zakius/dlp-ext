@@ -15,7 +15,8 @@
     "storage",
     "activeTab",
     "contextMenus",
-    "notifications"
+    "notifications",
+    "scripting"
   ],
   "optional_permissions": [
     "cookies",

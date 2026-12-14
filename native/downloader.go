@@ -316,6 +316,12 @@ func IsAccessError(stderr string) bool {
 	return false
 }
 
+func removeAll(paths []string) {
+	for _, path := range paths {
+		_ = os.RemoveAll(path)
+	}
+}
+
 func writeTempCookieFile(content string) (string, error) {
 	f, err := os.CreateTemp("", "ytdlp-cookies-*.txt")
 	if err != nil {
@@ -445,8 +451,24 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		}
 	}
 
+	// Without the browser's copy of the page yt-dlp just fetches the page itself.
+	var pagePluginDir string
+	if req.PageHTML != "" {
+		var err error
+		if pagePluginDir, err = writePagePlugin(req.URL, req.PageHTML); err != nil {
+			LogWarn("Download %s fetches the page itself: cannot write the browser's copy: %v", id, err)
+		}
+	}
+	// Files that hold this job's cookies or page; removed when the job ends.
+	var jobFiles []string
+	for _, path := range []string{cookieFile, pagePluginDir} {
+		if path != "" {
+			jobFiles = append(jobFiles, path)
+		}
+	}
+
 	tools := DetectToolsFast(resolvedYtdlp)
-	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, cookieFile, req.Playlist, req.URL)
+	args := buildYtdlpArgs(req.Preset, downloadDir, customArgs, tools, cookieFile, pagePluginDir, req.Playlist, req.URL)
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	job := &DownloadJob{
@@ -459,9 +481,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 	if _, exists := m.jobs[id]; exists {
 		m.mu.Unlock()
 		cancel()
-		if cookieFile != "" {
-			_ = os.Remove(cookieFile)
-		}
+		removeAll(jobFiles)
 		_ = m.proto.Send(map[string]any{
 			"type":  "download_error",
 			"id":    id,
@@ -477,10 +497,10 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		sp = m.spares.Take(key)
 		go m.spares.Warm(parentCtx, key, spareFfmpegDir(tools))
 	}
-	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, cookieFile, sp)
+	go m.runJob(ctx, job, resolvedYtdlp, downloadDir, args, jobFiles, sp)
 }
 
-func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, cookieFile string, playlist bool, rawURL string) []string {
+func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools ToolsStatus, cookieFile, pagePluginDir string, playlist bool, rawURL string) []string {
 	args := []string{
 		"--no-quiet",
 		"--no-simulate",
@@ -530,6 +550,11 @@ func buildYtdlpArgs(preset, downloadDir string, customArgs []string, tools Tools
 		args = append(args, "--cookies", cookieFile)
 	}
 
+	// After the user's arguments, so a --no-plugin-dirs there doesn't drop it.
+	if pagePluginDir != "" {
+		args = append(args, "--plugin-dirs", pagePluginDir)
+	}
+
 	// Pass detected JS runtime if user didn't explicitly configure --js-runtimes.
 	if !hasFlag(customArgs, "--js-runtimes") && tools.JSRuntime.Found {
 		args = append(args, "--js-runtimes", fmt.Sprintf("%s:%s", tools.JSRuntime.Name, tools.JSRuntime.Path))
@@ -565,12 +590,10 @@ func startYtdlp(ctx context.Context, ytdlpBin, downloadDir string, args []string
 	return cmd, stdout, stderr, nil
 }
 
-func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string, cookieFile string, sp *spare) {
+func (m *DownloadManager) runJob(ctx context.Context, job *DownloadJob, ytdlpBin, downloadDir string, args []string, jobFiles []string, sp *spare) {
 	defer func() {
 		job.cancel()
-		if cookieFile != "" {
-			_ = os.Remove(cookieFile)
-		}
+		removeAll(jobFiles)
 		m.mu.Lock()
 		delete(m.jobs, job.ID)
 		m.mu.Unlock()

@@ -21,6 +21,7 @@ const optionsBtn = document.getElementById('options-btn');
 let selectedPreset = 'best';
 let currentTabUrl = '';
 let currentTabCookieStoreId = '';
+let currentTabId;
 let toastTimer = null;
 let platformInfo = { os: 'linux', arch: 'x86-64' };
 let currentSettings = {};
@@ -504,6 +505,7 @@ async function triggerDownload(playlist = false) {
         preset: selectedPreset,
         playlist,
         cookieStoreId: currentTabCookieStoreId,
+        tabId: currentTabId,
     });
     if (res?.duplicate) {
         showToast(t('alreadyDownloading'));
@@ -574,6 +576,7 @@ async function init() {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });
         const url = tabs[0]?.url || '';
         currentTabCookieStoreId = tabs[0]?.cookieStoreId || '';
+        currentTabId = tabs[0]?.id;
         if (url.startsWith('http://') || url.startsWith('https://')) {
             currentTabUrl = url;
             downloadBtn.disabled = false;

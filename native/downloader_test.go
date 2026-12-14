@@ -100,7 +100,7 @@ func TestBuildYtdlpArgs(t *testing.T) {
 		Ffmpeg:    ToolInfo{Found: true, Name: "ffmpeg", Path: "/usr/bin/ffmpeg"},
 		JSRuntime: ToolInfo{Found: true, Name: "deno", Path: "/home/u/.deno/bin/deno"},
 	}
-	args := buildYtdlpArgs("1080p", "/tmp/dl", nil, tools, "", false, "https://youtu.be/abc")
+	args := buildYtdlpArgs("1080p", "/tmp/dl", nil, tools, "", "", false, "https://youtu.be/abc")
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--js-runtimes deno:/home/u/.deno/bin/deno") {
 		t.Errorf("expected --js-runtimes deno, got: %s", joined)
@@ -119,7 +119,7 @@ func TestBuildYtdlpArgs(t *testing.T) {
 	}
 
 	// Respect user's explicit --js-runtimes and -o, and allow playlist=true
-	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs", "-o", "%(id)s.%(ext)s"}, tools, "/tmp/c.txt", true, "https://youtu.be/abc?list=PL123")
+	args2 := buildYtdlpArgs("custom", "/tmp/dl", []string{"--js-runtimes", "quickjs", "-o", "%(id)s.%(ext)s"}, tools, "/tmp/c.txt", "", true, "https://youtu.be/abc?list=PL123")
 	if strings.Contains(strings.Join(args2, " "), "deno:") {
 		t.Errorf("should not override user --js-runtimes, got: %v", args2)
 	}

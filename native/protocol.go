@@ -25,6 +25,7 @@ type IncomingMessage struct {
 	DownloadDir string `json:"downloadDir,omitempty"`
 	YtdlpArgs   string `json:"ytdlpArgs,omitempty"`
 	Cookies     string `json:"cookies,omitempty"`
+	PageHTML    string `json:"pageHtml,omitempty"` // the browser's copy of URL; see page_plugin.py
 	Playlist    bool   `json:"playlist,omitempty"`
 	Path        string `json:"path,omitempty"`
 	Runtime     string `json:"runtime,omitempty"`
