@@ -558,7 +558,10 @@ function handleNativeMessage(msg) {
                 d.eta = "";
             } else if (d) {
                 d.errorCode = msg.code || "";
-                failDownload(d, d.firstFailure || { error: msg.error || "", accessError: Boolean(msg.accessError) });
+                const failure = { error: msg.error || "", accessError: Boolean(msg.accessError) };
+                // This machine's own failure is the one to report: cookies wouldn't help it.
+                const local = msg.code || msg.localError;
+                failDownload(d, local ? failure : d.firstFailure || failure);
             }
             updateBadge(msg.cancelled ? null : "!", "#dc2626");
             persistSessionState();
@@ -634,7 +637,10 @@ function failDownload(d, failure) {
         getSettings().then(async (settings) => {
             if (settings.cookieMode === "auto") {
                 const cookieText = await exportNetscapeCookies(d.url, d.cookieStoreId);
-                if (cookieText) {
+                // The user may have dismissed the download or turned cookies off meanwhile.
+                const { cookieMode } = await getSettings();
+                if (findDownload(d.id) !== d) return;
+                if (cookieText && cookieMode === "auto") {
                     // Remove failed attempt and immediately retry once with cookies.
                     state.downloads = state.downloads.filter((x) => x.id !== d.id);
                     await startDownload(d.url, d.preset, {
@@ -643,6 +649,7 @@ function failDownload(d, failure) {
                         cookieStoreId: d.cookieStoreId,
                         cookiesText: cookieText,
                         tabId: d.tabId,
+                        incognito: d.incognito,
                     });
                     return;
                 }
@@ -680,6 +687,10 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
     const tabId = options.tabId ?? null;
     const sourceTab = tabId == null ? null : await browser.tabs.get(tabId).catch(() => null);
 
+    // A fallback must not load a private page outside a private window. A retry passes what the
+    // first attempt knew; a tab that closed before anything read it counts as private.
+    const incognito = sourceTab ? sourceTab.incognito : options.incognito ?? tabId != null;
+
     // Duplicate click guard: avoid spawning two yt-dlp jobs for the same active URL/preset.
     const dup = state.downloads.find(
         (d) =>
@@ -714,7 +725,7 @@ async function startDownload(rawUrl, presetOverride, options = {}) {
         usedCookies: useCookies && Boolean(cookiesText),
         cookieStoreId,
         tabId,
-        incognito: Boolean(sourceTab?.incognito), // a fallback must not load the page outside it
+        incognito,
         method: useCookies ? "cookies" : "plain",
         // Only the cookie setting sends cookies; a download that has them needs no fallbacks.
         fallbackSteps: useCookies ? [] : [...FALLBACK_STEPS],
@@ -876,6 +887,7 @@ async function handleRuntimeMessage(message) {
                     playlist: Boolean(prev.playlist),
                     cookieStoreId: prev.cookieStoreId || "",
                     tabId: prev.tabId,
+                    incognito: prev.incognito,
                 });
             }
 
@@ -888,6 +900,7 @@ async function handleRuntimeMessage(message) {
                     playlist: Boolean(prev.playlist),
                     cookieStoreId: prev.cookieStoreId || "",
                     tabId: prev.tabId,
+                    incognito: prev.incognito,
                 });
             }
 
