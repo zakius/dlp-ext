@@ -9,8 +9,13 @@ PAGES = {
     '/public': ('Public clip', '<video controls src="/media/a.mp4?token=page-token"></video>', False),
     # The signed link is in the markup: the page step.
     '/markup': ('Markup clip', '<video controls src="/media/a.mp4?token=page-token"></video>', True),
-    # A script builds the link and the server checks the Referer: the captured step.
-    '/player': ('Player clip', "<script>fetch('/media/' + 'b.mp4?sig=' + 'player-sig')</script>", True),
+    # A script builds the link and the server checks the Referer: the captured step. The login it
+    # sends in a header of its own must not reach yt-dlp.
+    '/player': ('Player clip', "<script>fetch('/media/' + 'b.mp4?sig=' + 'player-sig', {headers: {'X-Access': 'login'}})</script>", True),
+    # An ad in a frame asks for a playlist before the page's player asks for the video.
+    '/ad': ('Ad clip', "<iframe src='/adframe'></iframe>"
+            "<script>setTimeout(() => fetch('/media/' + 'b.mp4?sig=' + 'player-sig'), 700)</script>", True),
+    '/adframe': ('Ad', "<script>fetch('/media/ad.m3u8')</script>", False),
     # In-page navigation: a video plays, the URL changes, another plays. The download is the second.
     '/spa': ('Spa clip', "<script>fetch('/media/old.mp4?sig=old').then(() => {"
              " history.pushState(null, '', '/spa2'); setTimeout(() => fetch('/media/' + 'b.mp4?sig=' + 'player-sig'), 500); })</script>", True),
@@ -44,8 +49,14 @@ class Site(BaseHTTPRequestHandler):
         elif url.path == '/media/old.mp4' and query.get('sig') == ['old']:
             self.send_media()
         elif url.path == '/media/b.mp4' and query.get('sig') == ['player-sig'] \
-                and (self.headers.get('Referer') or '').endswith(('/player', '/spa', '/spa2')):
+                and (logged_in or (self.headers.get('Referer') == 'http://127.0.0.1:8000/'
+                                   and not self.headers.get('X-Access'))):
             self.send_media()
+        elif url.path == '/media/ad.m3u8':
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/vnd.apple.mpegurl')
+            self.end_headers()
+            self.wfile.write(b'#EXTM3U\n#EXTINF:1,\nold.mp4?sig=old\n#EXT-X-ENDLIST\n')
         elif url.path == '/media/c.mp4' and abs(time.time() * 1000 - int(query.get('t', ['0'])[0])) < TOKEN_LIFETIME_S * 1000:
             self.send_media()
         else:

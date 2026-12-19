@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,20 @@ func getLogFilePath() string {
 	return filepath.Join(getHomeDir(), "ytdlp_connector.log")
 }
 
+var urlSecrets = regexp.MustCompile(`(?i)(https?://)(?:[^\s/"'@]*@)?([^\s"'?#]*)(?:[?#][^\s"']*)?`)
+
+// redactURLs cuts logins, queries and fragments off URLs: signed media links carry their access
+// keys there, and users paste the log into bug reports.
+func redactURLs(s string) string {
+	return urlSecrets.ReplaceAllStringFunc(s, func(u string) string {
+		m := urlSecrets.FindStringSubmatch(u)
+		if strings.ContainsAny(u, "?#") {
+			return m[1] + m[2] + "?..."
+		}
+		return m[1] + m[2]
+	})
+}
+
 // LogLine appends a timestamped line to the connector log file, rotating at 1 MiB.
 func LogLine(level, format string, args ...any) {
 	logMu.Lock()
@@ -42,13 +57,14 @@ func LogLine(level, format string, args ...any) {
 		_ = os.Rename(path, path+".old")
 	}
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
 	defer f.Close()
+	_ = f.Chmod(0o600) // older versions created it readable by everyone
 
-	msg := fmt.Sprintf(format, args...)
+	msg := redactURLs(fmt.Sprintf(format, args...))
 	line := fmt.Sprintf("[%s] [%s] %s\n", time.Now().UTC().Format(time.RFC3339), level, msg)
 	_, _ = f.WriteString(line)
 }

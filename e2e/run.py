@@ -16,6 +16,7 @@ CASES = [
     ('/public', 0, 'plain', 'public'),
     ('/markup', 0, 'page', 'markup'),
     ('/player', 0, 'captured', 'b.mp4'),
+    ('/ad', 0, 'captured', 'b.mp4'),
     ('/spa', 0, 'captured', 'b.mp4'),
     ('/fresh', 12, 'fresh', 'c.mp4'),
 ]

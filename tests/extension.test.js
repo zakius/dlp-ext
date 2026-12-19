@@ -1,0 +1,160 @@
+// Runs the extension's background scripts against a stub of the browser API.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+// Any API call not listed in api does nothing.
+function stub(api = {}) {
+    const anything = new Proxy(function () {}, {
+        get: (_, key) => (key === "then" ? undefined : anything),
+        apply: () => Promise.resolve(undefined),
+    });
+    const wrap = (target) =>
+        new Proxy(target, {
+            get(t, key) {
+                if (!(key in t)) return key === "then" ? undefined : anything;
+                return typeof t[key] === "object" && t[key] !== null ? wrap(t[key]) : t[key];
+            },
+        });
+    return wrap(api);
+}
+
+// Returns a function that evaluates code among the extension's own functions and constants.
+function load(api, files = ["fallbacks.js"]) {
+    const context = vm.createContext({
+        browser: stub(api), console, URL, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    });
+    for (const file of files) {
+        vm.runInContext(readFileSync(`${import.meta.dir}/../extension/${file}`, "utf8"), context);
+    }
+    return (code) => vm.runInContext(code, context);
+}
+
+function sessionStorage(data = {}) {
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+    return {
+        data,
+        get: async (key) => (await tick(), structuredClone({ [key]: data[key] })),
+        set: async (change) => (await tick(), void Object.assign(data, structuredClone(change))),
+    };
+}
+
+// The media request a player makes, as webRequest reports it.
+function request(run, { id, url, at, frameId = 0, type = "application/vnd.apple.mpegurl", size = 1 }) {
+    const d = { requestId: id, tabId: 1, frameId, url, type: "xmlhttprequest", timeStamp: at, statusCode: 200 };
+    run(`onMediaRequestSent(${JSON.stringify({ ...d, requestHeaders: [] })})`);
+    const responseHeaders = [{ name: "Content-Type", value: type }, { name: "Content-Length", value: String(size) }];
+    run(`onMediaResponse(${JSON.stringify({ ...d, responseHeaders })})`);
+}
+
+test("only headers that can't carry a login are kept, and only the site of the Referer", () => {
+    const run = load();
+    const sent = {
+        "User-Agent": "UA", Referer: "https://site.invalid/watch?key=private", Cookie: "a=b",
+        "X-Access": "login", Authorization: "Bearer x", Range: "bytes=0-",
+    };
+    const headers = Object.entries(sent).map(([name, value]) => ({ name, value }));
+    expect({ ...run(`keptHeaders(${JSON.stringify(headers)})`) }).toEqual({
+        "User-Agent": "UA",
+        Referer: "https://site.invalid/",
+    });
+});
+
+test("a page that escapes to more than the connector reads is left out", () => {
+    const run = load();
+    expect(run('fittingPage("<p>" + "a".repeat(8 << 20))')).not.toBeNull();
+    expect(run('fittingPage("\\\\".repeat(8 << 20))')).toBeNull();
+    expect(run('fittingPage("<".repeat(4 << 20))')).toBeNull();
+});
+
+test("after in-page navigation a full capture list makes room for the new video", () => {
+    const run = load();
+    const now = Date.now();
+    for (let i = 0; i < 10; i++) request(run, { id: `old${i}`, url: `https://cdn.invalid/${i}.m3u8`, at: now - 1000 });
+    run('onTabUrlChanged(1, { url: "https://site.invalid/next" })');
+    request(run, { id: "new", url: "https://cdn.invalid/0.m3u8", at: now + 1000 });
+    expect(run("bestCapture(1, null)").sentAt).toBe(now + 1000);
+});
+
+test("the main player's frame decides which capture is the video", () => {
+    const run = load();
+    request(run, { id: "ad", url: "https://ads.invalid/ad.m3u8", at: 1, frameId: 7 });
+    expect(run("bestCapture(1, null)").url).toBe("https://ads.invalid/ad.m3u8");
+    expect(run("bestCapture(1, { frameId: 0, src: null })")).toBeNull();
+    request(run, { id: "main", url: "https://cdn.invalid/main.mp4", at: 2, frameId: 3, type: "video/mp4" });
+    expect(run("bestCapture(1, { frameId: 3, src: null })").url).toBe("https://cdn.invalid/main.mp4");
+    expect(run("bestCapture(1, null)")).toBeNull();
+});
+
+test("a playlist is never replaced with the one video the tab plays", async () => {
+    const url = "https://site.invalid/list";
+    const info = { href: url, title: "List", userAgent: "UA", languages: ["pl"], media: [], html: null };
+    const run = load({
+        tabs: { get: async () => ({ id: 1, url }) },
+        scripting: { executeScript: async ({ target }) => (target.allFrames ? [] : [{ frameId: 0, result: info }]) },
+    });
+    request(run, { id: "a", url: "https://cdn.invalid/a.m3u8", at: 1 });
+    const step = (playlist) => run(`prepareFallback("captured", { tabId: 1, url: "${url}", playlist: ${playlist} }, () => false)`);
+    expect((await step(false)).url).toBe("https://cdn.invalid/a.m3u8");
+    expect(await step(true)).toBeNull();
+});
+
+test("hidden tabs are all tracked, and those left from before a restart are closed", async () => {
+    const session = sessionStorage({ hiddenOpen: [5] });
+    const closed = [];
+    const run = load({ storage: { session }, tabs: { remove: async (id) => void closed.push(id) } });
+    await Promise.all([run("trackHidden((open) => [...open, 8])"), run("trackHidden((open) => [...open, 9])")]);
+    expect(closed).toEqual([5]);
+    expect(session.data.hiddenOpen).toEqual([8, 9]);
+});
+
+// background.js with one failed download, as the popup and the connector see it.
+function loadBackground(download, api = {}) {
+    const settings = { cookieMode: "auto", ...api.settings };
+    const run = load(
+        {
+            storage: { local: { get: async () => ({ ...settings }) }, session: sessionStorage() },
+            tabs: { get: async () => { throw new Error("no such tab"); } },
+            cookies: api.cookies ?? {},
+            runtime: { connectNative: () => stub() },
+        },
+        ["fallbacks.js", "background.js"]
+    );
+    run(`state.downloads = [${JSON.stringify(download)}]; var started = [];`);
+    return { run, settings };
+}
+
+const failed = {
+    id: "1", url: "https://site.invalid/v", preset: "best", status: "error", tabId: 1, incognito: true, fallbackSteps: [],
+};
+
+test("a retry after its private tab closed stays private", async () => {
+    const { run } = loadBackground(failed);
+    await run('handleRuntimeMessage({ type: "retry", id: "1" })');
+    const retried = run("state.downloads").find((d) => d.id !== "1");
+    expect(retried.incognito).toBe(true);
+});
+
+test("cookies are not used once the download is dismissed or the setting is off", async () => {
+    for (const change of ["dismiss", "never", "none"]) {
+        let finishExport;
+        const cookies = { getAll: () => new Promise((resolve) => { finishExport = resolve; }) };
+        const { run, settings } = loadBackground(failed, { cookies });
+        run("startDownload = async (...args) => void started.push(args)");
+        run("failDownload(state.downloads[0], { error: 'HTTP Error 403', accessError: true })");
+        while (!finishExport) await Bun.sleep(1);
+        if (change === "dismiss") await run('handleRuntimeMessage({ type: "dismiss", id: "1" })');
+        if (change === "never") settings.cookieMode = "never";
+        finishExport([{ name: "session", value: "x", domain: "site.invalid" }]);
+        await Bun.sleep(20);
+        expect(run("started").length).toBe(change === "none" ? 1 : 0);
+    }
+});
+
+test("a full disk during a fallback is reported as itself and doesn't lead to cookies", () => {
+    const { run } = loadBackground({ ...failed, status: "downloading", firstFailure: { error: "HTTP Error 403", accessError: true } });
+    run('handleNativeMessage({ type: "download_error", id: "1", error: "No space left on device", localError: true })');
+    const [d] = run("state.downloads");
+    expect(d.error).toBe("No space left on device");
+    expect(d.accessError).toBe(false);
+});

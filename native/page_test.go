@@ -80,8 +80,8 @@ func TestRealYtdlpUsesBrowserPage(t *testing.T) {
 }
 
 // TestRealYtdlpMediaWithBrowserHeaders downloads a bare media URL the way the extension sends
-// one its player requested: with the headers the browser sent, which the server checks, minus
-// any login, and the page's title, which the URL lacks.
+// one its player requested: with the browser's headers that can't carry a login, which the server
+// checks, and the page's title, which the URL lacks.
 func TestRealYtdlpMediaWithBrowserHeaders(t *testing.T) {
 	bin := os.Getenv("YTDLP_TEST_BIN")
 	if bin == "" {
@@ -91,8 +91,8 @@ func TestRealYtdlpMediaWithBrowserHeaders(t *testing.T) {
 		}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Referer") != "https://site.invalid/watch/1" || r.Header.Get("X-Player-Version") != "7" ||
-			r.Header.Get("Authorization") != "" {
+		if r.Header.Get("Referer") != "https://site.invalid/" || r.Header.Get("Accept-Language") != "pl" ||
+			r.Header.Get("X-Access") != "" || r.Header.Get("Authorization") != "" {
 			http.Error(w, "hotlinking", http.StatusForbidden)
 			return
 		}
@@ -106,8 +106,9 @@ func TestRealYtdlpMediaWithBrowserHeaders(t *testing.T) {
 	for i, title := range []string{`Odc. 5: 100% "Łódź" [1]`, "Vimeo", `foo\`} {
 		msg := h.run(t, &IncomingMessage{
 			Type: "download", ID: "media" + strconv.Itoa(i), URL: srv.URL + "/v/stream.mp4?sig=" + strconv.Itoa(i), YtdlpPath: bin,
-			Headers: map[string]string{"Referer": "https://site.invalid/watch/1", "X-Player-Version": "7", "Authorization": "Bearer login"},
-			Title:   title,
+			Headers: map[string]string{"Referer": "https://site.invalid/watch/1?key=private", "Accept-Language": "pl",
+				"X-Access": "login", "Authorization": "Bearer login"},
+			Title: title,
 		})
 		if msg["type"] != "download_complete" {
 			t.Fatalf("%q: got %v", title, msg)
