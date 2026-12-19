@@ -7,7 +7,8 @@ if (typeof importScripts === "function") {
 }
 
 const NATIVE_HOST_NAME = "ytdlp_connector";
-const MIN_CONNECTOR_VERSION = "2.0.0";
+// 2.5.0 is the first to read pageHtml, pageUrl, headers and title; older ones ignore them silently.
+const MIN_CONNECTOR_VERSION = "2.5.0";
 const MAX_HISTORY_ITEMS = 25;
 
 const DEFAULT_SETTINGS = {
