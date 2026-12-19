@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -340,19 +341,32 @@ func IsLocalError(stderr string) bool {
 	return false
 }
 
-// Headers that carry a login. The extension leaves them out too; the connector makes sure, since
-// only the cookie setting may give yt-dlp credentials.
-var credentialHeaders = map[string]bool{"cookie": true, "authorization": true, "proxy-authorization": true}
+// The browser headers yt-dlp may get: those known to carry no login, since yt-dlp sends them to
+// every host and only the cookie setting may give it credentials. The extension's
+// fallbacks.js has the same list; the connector makes sure.
+var sentHeaders = regexp.MustCompile(`^(accept|accept-language|origin|referer|user-agent|sec-ch-ua[a-z-]*|sec-fetch-[a-z]+)$`)
+
+// originOf returns only the site of a URL: its path and query may be private.
+func originOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + "/"
+}
 
 // removeStaleJobFiles removes cookie and page files that a connector killed mid-job left behind.
 // Only old ones: another browser's connector may be running a job with its own right now.
 func removeStaleJobFiles() {
-	for _, pattern := range []string{"ytdlp-cookies-*.txt", "ytdlp-page-*"} {
-		paths, _ := filepath.Glob(filepath.Join(os.TempDir(), pattern))
-		for _, path := range paths {
-			if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
-				_ = os.RemoveAll(path)
-			}
+	paths, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-cookies-*.txt"))
+	// Only folders laid out by writePagePlugin: another tool's may have the same prefix.
+	plugins, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-page-*", "ytdlp_connector_page"))
+	for _, plugin := range plugins {
+		paths = append(paths, filepath.Dir(plugin))
+	}
+	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(path)
 		}
 	}
 }
@@ -635,8 +649,12 @@ func buildYtdlpArgs(j ytdlpJob) []string {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if !credentialHeaders[strings.ToLower(name)] {
-			args = append(args, "--add-header", name+":"+j.Headers[name])
+		value := j.Headers[name]
+		if strings.EqualFold(name, "referer") {
+			value = originOf(value)
+		}
+		if value != "" && sentHeaders.MatchString(strings.ToLower(name)) {
+			args = append(args, "--add-header", name+":"+value)
 		}
 	}
 	if title := truncateRunes(j.Title, 200); title != "" {
