@@ -112,6 +112,9 @@ func runNativeHost() {
 		case "download":
 			manager.Start(ctx, msg)
 
+		case "log":
+			LogInfo("%s", msg.Message)
+
 		case "cancel":
 			if manager.Cancel(msg.ID) {
 				_ = proto.Send(map[string]any{

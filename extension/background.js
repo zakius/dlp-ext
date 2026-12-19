@@ -777,6 +777,19 @@ function sendToConnector(d, settings, job) {
     }
 }
 
+// Writes a fallback step's result to the connector's log, the only trace a failure leaves. The
+// connector cuts queries off URLs there.
+function logStep(d, job) {
+    let result = `trying ${job.url}`;
+    if (job.pageHtml) result += ` with the browser's page, ${job.pageHtml.length} characters from ${job.pageUrl}`;
+    if (job.skipped) result = `skipped: ${job.skipped}`;
+    try {
+        port?.postMessage({ type: "log", message: `Download ${d.id}, ${d.method} step ${result}` });
+    } catch {
+        // The connector is gone; sendToConnector reports that.
+    }
+}
+
 // yt-dlp failed on d: try the next fallback step that has something to offer (see fallbacks.js),
 // and report the first failure once none is left.
 async function runFallbacks(d, failure) {
@@ -793,7 +806,8 @@ async function runFallbacks(d, failure) {
         broadcastState();
         const job = await prepareFallback(d.method, d, isCancelled);
         if (isCancelled()) return;
-        if (!job) continue;
+        logStep(d, job);
+        if (job.skipped) continue;
         const settings = await getSettings();
         if (isCancelled()) return;
         if (!ensureNativeConnection(settings)) break;
