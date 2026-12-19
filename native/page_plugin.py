@@ -23,7 +23,9 @@ def _page_key(url):
 
 with open(os.path.join(os.path.dirname(__file__), 'page.json'), encoding='utf-8') as f:
     _page = json.load(f)
-_page_url = _page_key(_page['url'])
+# yt-dlp takes a response from another URL for a redirect and asks for that URL next, so the copy
+# answers for both.
+_page_urls = {_page_key(_page['url']), _page_key(_page['finalUrl'])}
 _page_body = _page['html'].encode('utf-8')
 _stock_request_webpage = InfoExtractor._request_webpage
 
@@ -35,7 +37,7 @@ def _request_webpage(self, url_or_request, *args, data=None, query=None, **kwarg
         url, method, body = url_or_request, 'GET', None
     if query:
         url = update_url_query(url, query)
-    if data is None and body is None and method == 'GET' and _page_key(url) == _page_url:
+    if data is None and body is None and method == 'GET' and _page_key(url) in _page_urls:
         self.to_screen('Using the page as the browser loaded it')
         headers = {'Content-Type': 'text/html; charset=utf-8'}
         # The URL the browser ended up at, so links in the page resolve as they did there.
