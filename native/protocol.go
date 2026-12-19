@@ -30,6 +30,7 @@ type IncomingMessage struct {
 	Headers     map[string]string `json:"headers,omitempty"`  // sent with every request yt-dlp makes
 	Title       string            `json:"title,omitempty"`    // title for a bare media URL
 	Playlist    bool              `json:"playlist,omitempty"`
+	Message     string            `json:"message,omitempty"` // a line for the log
 	Path        string            `json:"path,omitempty"`
 	Runtime     string            `json:"runtime,omitempty"`
 	Force       bool              `json:"force,omitempty"`

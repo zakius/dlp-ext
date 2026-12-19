@@ -50,9 +50,13 @@ func TestRealYtdlpUsesBrowserPage(t *testing.T) {
 	if s := h.waitSpare(t, nil); !s.ready {
 		t.Fatal("real yt-dlp spare did not get ready")
 	}
-	for _, id := range []string{"spare", "cold"} {
+	for _, id := range []string{"spare", "cold", "redirected"} {
 		pageURL := srv.URL + "/watch/" + id + "#t=10"
-		msg := h.run(t, &IncomingMessage{Type: "download", ID: id, URL: pageURL, YtdlpPath: bin, PageHTML: pageHTML})
+		finalURL := ""
+		if id == "redirected" {
+			finalURL = srv.URL + "/watch/" + id + "/"
+		}
+		msg := h.run(t, &IncomingMessage{Type: "download", ID: id, URL: pageURL, PageURL: finalURL, YtdlpPath: bin, PageHTML: pageHTML})
 		if msg["type"] != "download_complete" {
 			t.Fatalf("%s: got %v", id, msg)
 		}

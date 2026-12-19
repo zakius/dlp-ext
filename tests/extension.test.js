@@ -96,7 +96,17 @@ test("a playlist is never replaced with the one video the tab plays", async () =
     request(run, { id: "a", url: "https://cdn.invalid/a.m3u8", at: 1 });
     const step = (playlist) => run(`prepareFallback("captured", { tabId: 1, url: "${url}", playlist: ${playlist} }, () => false)`);
     expect((await step(false)).url).toBe("https://cdn.invalid/a.m3u8");
-    expect(await step(true)).toBeNull();
+    expect((await step(true)).skipped).toBe("a playlist");
+});
+
+test("the connector's log says why a fallback step was skipped", async () => {
+    const { run } = loadBackground({ ...failed, status: "downloading", fallbackSteps: ["page", "captured"] });
+    run("var sent = []; port = { postMessage: (msg) => void sent.push(msg) };");
+    await run('runFallbacks(state.downloads[0], { error: "HTTP Error 403", accessError: false })');
+    expect(run("sent").map((msg) => msg.message)).toEqual([
+        "Download 1, page step skipped: the tab is closed",
+        "Download 1, captured step skipped: the tab doesn't show this page",
+    ]);
 });
 
 test("hidden tabs are all tracked, and those left from before a restart are closed", async () => {

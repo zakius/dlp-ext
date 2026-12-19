@@ -206,6 +206,7 @@ async function readTabInPage(url, maxBytes) {
         languages: [...navigator.languages],
         html: null,
         finalUrl: null,
+        problem: null, // why there is no html
     };
     if (!url) return info;
     // In Firefox's isolated world fetch hands back the page's objects, which Promise.race, an
@@ -216,6 +217,7 @@ async function readTabInPage(url, maxBytes) {
     const fetchPage = async () => {
         const res = await fetch(url, { credentials: "include" });
         const type = res.headers.get("content-type") || "";
+        info.problem = `HTTP ${res.status}, ${type || "no content type"}`;
         if (!res.body) return;
         const reader = res.body.getReader();
         stop = () => reader.cancel().catch(() => {}); // stops a video file from downloading on
@@ -226,7 +228,10 @@ async function readTabInPage(url, maxBytes) {
             const { done, value } = await reader.read();
             if (done) break;
             size += value.byteLength;
-            if (size > maxBytes) return stop();
+            if (size > maxBytes) {
+                info.problem = "page too large";
+                return stop();
+            }
             chunks.push(value);
         }
         if (timedOut) return;
@@ -248,14 +253,15 @@ async function readTabInPage(url, maxBytes) {
     const timeout = new Promise((resolve) => {
         timer = setTimeout(() => {
             timedOut = true;
+            info.problem = "timed out";
             stop();
             resolve();
         }, 5000);
     });
     try {
         await Promise.race([fetchPage(), timeout]);
-    } catch {
-        // Blocked or offline: the step goes without the page.
+    } catch (err) {
+        info.problem = String(err); // blocked or offline: the step goes without the page
     } finally {
         clearTimeout(timer);
     }
@@ -428,10 +434,10 @@ function startPlayersInPage() {
 }
 
 // Loads url in a hidden tab, waits for its player to ask for media or for the page to settle,
-// and returns what a media or page step can use. isCancelled stops the wait early.
+// and returns what a media or page step can use, or {skipped: why}. isCancelled stops the wait early.
 async function loadFresh(url, source, d, isCancelled) {
     const tabId = await openHidden(url, source, d);
-    if (tabId == null) return null;
+    if (tabId == null) return { skipped: "could not open a hidden tab" };
     try {
         const deadline = Date.now() + HIDDEN_LOAD_TIMEOUT_MS;
         let loadedAt = 0;
@@ -448,7 +454,7 @@ async function loadFresh(url, source, d, isCancelled) {
                 if (Date.now() - mediaSeenAt > HIDDEN_MORE_MEDIA_MS) break;
             }
             const tab = await browser.tabs.get(tabId).catch(() => null);
-            if (!tab) return null;
+            if (!tab) return { skipped: "the hidden tab was closed" };
             if (tab.status === "complete" && !loadedAt) {
                 loadedAt = Date.now();
                 // Background tabs may not autoplay; asking costs nothing.
@@ -458,9 +464,9 @@ async function loadFresh(url, source, d, isCancelled) {
             }
             if (loadedAt && !mediaSeenAt && Date.now() - loadedAt > HIDDEN_SETTLE_MS) break;
         }
-        if (isCancelled()) return null;
+        if (isCancelled()) return { skipped: "cancelled" };
         const info = await readTab(tabId);
-        if (!info) return null;
+        if (!info) return { skipped: "could not read the hidden tab" };
         const job = d.playlist ? null : await mediaJob(tabId, info);
         if (job) return job;
         // No media requested: the markup after scripts ran may still hold the links.
@@ -475,7 +481,8 @@ async function loadFresh(url, source, d, isCancelled) {
             })
             .catch(() => []);
         const html = fittingPage(rendered?.result);
-        return html ? { url, pageHtml: html, pageUrl: info.href, headers: browserHeaders(info) } : null;
+        if (!html) return { skipped: "no media requested, and the page is unreadable or too large" };
+        return { url, pageHtml: html, pageUrl: info.href, headers: browserHeaders(info) };
     } finally {
         captures.delete(tabId);
         await forgetHidden(tabId);
@@ -484,26 +491,28 @@ async function loadFresh(url, source, d, isCancelled) {
 
 // --- The steps ---------------------------------------------------------------------------------
 
-// What yt-dlp gets for step on download d: {url, pageHtml?, pageUrl?, headers?, title?}, or null
-// when the step has nothing to offer for this download.
+// What yt-dlp gets for step on download d: {url, pageHtml?, pageUrl?, headers?, title?}, or
+// {skipped: why} when the step has nothing to offer for this download.
 async function prepareFallback(step, d, isCancelled) {
     const tab = d.tabId == null ? null : await browser.tabs.get(d.tabId).catch(() => null);
     if (step === "page") {
-        if (!tab) return null;
+        if (!tab) return { skipped: "the tab is closed" };
         const info = await readTab(tab.id, d.url);
-        const html = fittingPage(info?.html);
-        if (!html) return null;
+        if (!info) return { skipped: "could not read the tab" };
+        const html = fittingPage(info.html);
+        if (!html) return { skipped: info.html ? "page too large" : info.problem };
         return { url: d.url, pageHtml: html, pageUrl: info.finalUrl, headers: browserHeaders(info) };
     }
     if (step === "captured") {
         // The tab's media belongs to the page it shows, not to a link on it, and one video can't
         // stand in for a playlist.
-        if (d.playlist || !tab || !sameDocument(tab.url || "", d.url)) return null;
+        if (d.playlist) return { skipped: "a playlist" };
+        if (!tab || !sameDocument(tab.url || "", d.url)) return { skipped: "the tab doesn't show this page" };
         const info = await readTab(tab.id);
-        return info ? mediaJob(tab.id, info) : null;
+        if (!info) return { skipped: "could not read the tab" };
+        return (await mediaJob(tab.id, info)) || { skipped: "the tab requested no media" };
     }
     if (step === "fresh") {
         return loadFresh(d.url, tab, d, isCancelled);
     }
-    return null;
 }
