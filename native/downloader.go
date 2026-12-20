@@ -355,10 +355,12 @@ func originOf(raw string) string {
 	return u.Scheme + "://" + u.Host + "/"
 }
 
-// removeStaleJobFiles removes cookie and page files that a connector killed mid-job left behind.
-// Only old ones: another browser's connector may be running a job with its own right now.
+// removeStaleJobFiles removes cookie, page and media files that a connector killed mid-job left
+// behind. Only old ones: another browser's connector may be running a job with its own right now.
 func removeStaleJobFiles() {
 	paths, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-cookies-*.txt"))
+	pairs, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-media-*.json"))
+	paths = append(paths, pairs...)
 	// Only folders laid out by writePagePlugin: another tool's may have the same prefix.
 	plugins, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-page-*", "ytdlp_connector_page"))
 	for _, plugin := range plugins {
@@ -436,14 +438,20 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		id = fmt.Sprintf("dl-%d", len(m.jobs)+1)
 	}
 
-	if err := validateURL(req.URL); err != nil {
-		_ = m.proto.Send(map[string]any{
-			"type":  "download_error",
-			"id":    id,
-			"code":  "invalid_url",
-			"error": err.Error(),
-		})
-		return
+	urls := []string{req.URL}
+	if req.AudioURL != "" {
+		urls = append(urls, req.AudioURL)
+	}
+	for _, u := range urls {
+		if err := validateURL(u); err != nil {
+			_ = m.proto.Send(map[string]any{
+				"type":  "download_error",
+				"id":    id,
+				"code":  "invalid_url",
+				"error": err.Error(),
+			})
+			return
+		}
 	}
 
 	ytBin := strings.TrimSpace(req.YtdlpPath)
@@ -514,15 +522,26 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 			LogWarn("Download %s fetches the page itself: cannot write the browser's copy: %v", id, err)
 		}
 	}
-	// Files that hold this job's cookies or page; removed when the job ends.
+	tools := DetectToolsFast(resolvedYtdlp)
+	var mediaPair string
+	if req.AudioURL != "" {
+		if !tools.Ffmpeg.Found {
+			LogWarn("Download %s gets the picture without its sound: merging them needs ffmpeg", id)
+		} else {
+			var err error
+			if mediaPair, err = writeMediaPair(req.URL, req.AudioURL, req.Title); err != nil {
+				LogWarn("Download %s gets the picture without its sound: %v", id, err)
+			}
+		}
+	}
+	// Files that hold this job's cookies, page or media pair; removed when the job ends.
 	var jobFiles []string
-	for _, path := range []string{cookieFile, pagePluginDir} {
+	for _, path := range []string{cookieFile, pagePluginDir, mediaPair} {
 		if path != "" {
 			jobFiles = append(jobFiles, path)
 		}
 	}
 
-	tools := DetectToolsFast(resolvedYtdlp)
 	args := buildYtdlpArgs(ytdlpJob{
 		Preset:        req.Preset,
 		DownloadDir:   downloadDir,
@@ -530,6 +549,7 @@ func (m *DownloadManager) Start(parentCtx context.Context, req *IncomingMessage)
 		Tools:         tools,
 		CookieFile:    cookieFile,
 		PagePluginDir: pagePluginDir,
+		MediaPair:     mediaPair,
 		Headers:       req.Headers,
 		Title:         req.Title,
 		Playlist:      req.Playlist,
@@ -574,6 +594,7 @@ type ytdlpJob struct {
 	Tools               ToolsStatus
 	CookieFile          string            // cookies exported from the browser, if any
 	PagePluginDir       string            // the browser's copy of the page, see page.go
+	MediaPair           string            // an info JSON to download instead of URL, see media.go
 	Headers             map[string]string // the browser's headers, sent on every request
 	Title               string            // for a bare media URL, which has no title of its own
 	Playlist            bool
@@ -618,7 +639,8 @@ func buildYtdlpArgs(j ytdlpJob) []string {
 
 	switch preset {
 	case "1080p":
-		args = append(args, "-f", "bv*[height<=1080]+ba/b[height<=1080]/b")
+		// The last choice is for a picture and sound of unknown height, such as a captured pair.
+		args = append(args, "-f", "bv*[height<=1080]+ba/b[height<=1080]/b/bv*+ba")
 	case "audio":
 		if tools.Ffmpeg.Found {
 			args = append(args, "-x", "--audio-format", "mp3")
@@ -675,8 +697,10 @@ func buildYtdlpArgs(j ytdlpJob) []string {
 		args = append(args, "--ffmpeg-location", filepath.Dir(tools.Ffmpeg.Path))
 	}
 
-	args = append(args, "--", j.URL)
-	return args
+	if j.MediaPair != "" {
+		return append(args, "--load-info-json", j.MediaPair)
+	}
+	return append(args, "--", j.URL)
 }
 
 // startYtdlp starts a fresh yt-dlp process; the error text is what the user sees.
