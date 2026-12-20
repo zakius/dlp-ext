@@ -9,7 +9,7 @@ import (
 )
 
 // writeMediaPair writes a yt-dlp info JSON for a picture-only file and its separate sound, which
-// players that stream with Media Source Extensions fetch as two files (see separateAudio in
+// players that stream with Media Source Extensions fetch as two files (see pictureAndSound in
 // fallbacks.js). yt-dlp loads it with --load-info-json, downloads both and merges them with
 // ffmpeg. The caller removes the file when the job ends.
 func writeMediaPair(videoURL, audioURL, title string) (string, error) {
@@ -20,8 +20,8 @@ func writeMediaPair(videoURL, audioURL, title string) (string, error) {
 	info := map[string]any{
 		"id":    id,
 		"title": title,
-		// If the pair fails, yt-dlp extracts this URL again: the picture alone, as before.
-		"webpage_url":   videoURL,
+		// No webpage_url: with one, yt-dlp answers a failed download by extracting that URL again,
+		// which would save the picture alone and keep the next fallback step from running.
 		"extractor":     "generic",
 		"extractor_key": "Generic",
 		"formats": []map[string]any{

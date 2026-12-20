@@ -89,6 +89,13 @@ test("a byte range in the query is taken off, leaving the whole file", () => {
     // Numbers that don't span the body, such as a timestamp, stay.
     expect(whole("https://cdn.invalid/c.mp4?t=1797800654424&n=3", 65536)).toBeNull();
     expect(whole("https://cdn.invalid/v.mp4?bytestart=0&byteend=99", 0)).toBeNull();
+    // Of several numbers that span the body, the range is the two side by side.
+    expect(whole("https://cdn.invalid/v.mp4?version=1&bytestart=0&byteend=1000&sig=X", 1000)).toBe(
+        "https://cdn.invalid/v.mp4?version=1&sig=X"
+    );
+    expect(whole("https://cdn.invalid/v.mp4?bytestart=0&byteend=99&sig=a?b&other=y", 100)).toBe(
+        "https://cdn.invalid/v.mp4?sig=a?b&other=y"
+    );
 });
 
 test("fragments of one file count as that whole file, even beside other files in its folder", () => {
@@ -138,6 +145,31 @@ test("the start of an MP4 file tells a picture-only file from a sound-only one",
     // The track list is cut off, so a sound track may follow.
     expect(kind(ftyp, box("moov", track("vide"), track("soun")).subarray(0, 150))).toBeNull();
     expect(kind(new TextEncoder().encode("\x1aE\xdf\xa3 webm"))).toBeNull();
+});
+
+test("picture and sound are paired by when the player started on them, whichever it fetched more of", async () => {
+    const mp4 = (handler) => box("moov", track(handler));
+    const files = {
+        "ad-v": mp4("vide"), "ad-a": mp4("soun"), "main-v": mp4("vide"), "main-a": mp4("soun"),
+    };
+    // What firstBytesInPage hands back: one character per byte, as x-user-defined decodes them.
+    const asText = (bytes) => String.fromCharCode(...[...bytes].map((b) => (b < 0x80 ? b : 0xf700 + b)));
+    const run = load({
+        scripting: {
+            executeScript: async ({ args: [url] }) => [{ result: asText(files[/\/([\w-]+)\.mp4/.exec(url)[1]]) }],
+        },
+    });
+    const file = (id, name, at, size) =>
+        request(run, { id, at, size, type: "video/mp4", url: `https://cdn.invalid/${name}.mp4?bytestart=0&byteend=${size - 1}` });
+    file("1", "ad-v", 1, 900);
+    file("2", "ad-a", 2, 9000);
+    file("3", "main-v", 100, 1000);
+    file("4", "main-a", 101, 5000);
+    // main-a is the largest file of this frame but the ad's sound; main-v the main video.
+    run('captures.get(1).files.find((c) => c.url.includes("ad-a")).size = 100');
+    const pair = await run("(async () => { const list = playerCaptures(1, null); return pictureAndSound(1, bestOf(list), list); })()");
+    expect(pair.video.url).toBe("https://cdn.invalid/main-v.mp4");
+    expect(pair.audio.url).toBe("https://cdn.invalid/main-a.mp4");
 });
 
 test("the main player's frame decides which capture is the video", () => {

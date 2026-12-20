@@ -19,7 +19,7 @@ const HIDDEN_LOAD_TIMEOUT_MS = 20000;
 const HIDDEN_SETTLE_MS = 6000; // after the hidden page loads, how long its player gets to ask for media
 const HIDDEN_MORE_MEDIA_MS = 2000; // after a file shows up, how long a playlist or the main video gets
 const TRACK_PROBE_BYTES = 64 << 10; // enough for the track list at the start of a streamed MP4
-const MAX_AUDIO_PROBES = 4;
+const MAX_PAIR_PROBES = 6; // files besides the chosen one checked for its picture or sound
 
 // The request headers yt-dlp gets. It sends them to every host, and a site may name a login header
 // anything, so only headers known to carry no login are on the list. native/downloader.go has the
@@ -77,32 +77,36 @@ function mediaSize(responseHeaders) {
 // A player may ask for part of a file by naming the byte range in the query instead of a Range
 // header: Facebook's bytestart=X&byteend=Y, YouTube's range=X-Y. The server answers 200 with only
 // those bytes, so the URL as asked names a fragment. Returns the URL without the range, which
-// names the whole file, or null when no query parameters span exactly the body's length.
+// names the whole file, or null when no query parameters span exactly the body's length, or
+// several sets of them do and nothing tells which is the range.
 function wholeFileUrl(url, bodyBytes) {
     if (!bodyBytes) return null;
-    const [base, query = ""] = url.split("#")[0].split("?");
+    const noFragment = url.split("#")[0];
+    const at = noFragment.indexOf("?");
+    if (at < 0) return null;
+    const base = noFragment.slice(0, at);
     // Taken apart by hand: re-encoding the query could break a signature over it.
-    const params = query.split("&").map((raw) => {
-        const [name, value = ""] = raw.split("=");
-        return { raw, name, value };
-    });
+    const params = noFragment
+        .slice(at + 1)
+        .split("&")
+        .map((raw) => ({ raw, value: raw.slice(raw.indexOf("=") + 1 || raw.length) }));
     const spans = (start, end) => end - start + 1 === bodyBytes || end - start === bodyBytes;
-    let range = params.filter((p) => {
+    let ranges = []; // each a list of indexes into params
+    params.forEach((p, i) => {
         const m = /^(\d+)-(\d+)$/.exec(p.value);
-        return m && spans(Number(m[1]), Number(m[2]));
-    }).slice(0, 1);
-    if (range.length === 0) {
-        const numbers = params.filter((p) => /^\d+$/.test(p.value));
-        for (const start of numbers) {
-            const end = numbers.find((p) => p !== start && spans(Number(start.value), Number(p.value)));
-            if (end) {
-                range = [start, end];
-                break;
+        if (m && spans(Number(m[1]), Number(m[2]))) ranges.push([i]);
+    });
+    params.forEach((start, i) => {
+        params.forEach((end, j) => {
+            if (i !== j && /^\d+$/.test(start.value) && /^\d+$/.test(end.value) && spans(Number(start.value), Number(end.value))) {
+                ranges.push([i, j]);
             }
-        }
-    }
-    if (range.length === 0) return null;
-    const rest = params.filter((p) => !range.includes(p)).map((p) => p.raw);
+        });
+    });
+    // A start and an end are written side by side, start first.
+    if (ranges.length > 1) ranges = ranges.filter((r) => r.length === 1 || r[1] === r[0] + 1);
+    if (ranges.length !== 1) return null;
+    const rest = params.filter((_, i) => !ranges[0].includes(i)).map((p) => p.raw);
     return rest.length > 0 ? `${base}?${rest.join("&")}` : base;
 }
 
@@ -285,44 +289,60 @@ function mp4TrackKind(bytes) {
     return null;
 }
 
-// What kind of tracks a captured file holds, from its first bytes. The request carries no cookies,
-// and is the only one the fallbacks make to a media server besides yt-dlp's own.
-async function trackKind(capture) {
+// The first bytes of url, fetched in the frame whose player fetched the file, so the request
+// passes the same Referer and CORS checks the player's did, but carries no cookies. Returns them as
+// text in which each character is one byte (x-user-defined decodes byte b above 0x7F to U+F700+b),
+// or null. In Firefox's isolated world the page's chunks may only go through a TextDecoder.
+async function firstBytesInPage(url, max) {
     try {
-        const res = await fetch(capture.url, {
-            credentials: "omit",
-            headers: { Range: `bytes=0-${TRACK_PROBE_BYTES - 1}` },
-            signal: AbortSignal.timeout(5000),
-        });
+        const res = await fetch(url, { credentials: "omit", headers: { Range: `bytes=0-${max - 1}` } });
         if (!res.ok || !res.body) return null;
         const reader = res.body.getReader();
-        const bytes = new Uint8Array(TRACK_PROBE_BYTES);
-        let size = 0;
-        while (size < TRACK_PROBE_BYTES) {
+        const decoder = new TextDecoder("x-user-defined");
+        let text = "";
+        while (text.length < max) {
             const { done, value } = await reader.read();
             if (done) break;
-            const part = value.subarray(0, TRACK_PROBE_BYTES - size);
-            bytes.set(part, size);
-            size += part.length;
+            text += decoder.decode(value, { stream: true });
         }
         reader.cancel().catch(() => {}); // a server that ignored the Range would send it all
-        return mp4TrackKind(bytes.subarray(0, size));
+        return text.slice(0, max);
     } catch {
         return null;
     }
 }
 
+// What kind of tracks a captured file holds, from its first bytes: "video", "audio" or null.
+async function trackKind(tabId, capture) {
+    const probe = browser.scripting
+        .executeScript({
+            target: { tabId, frameIds: [capture.frameId] },
+            func: firstBytesInPage,
+            args: [capture.url, TRACK_PROBE_BYTES],
+        })
+        .then(([injection]) => injection?.result, () => null);
+    const text = await Promise.race([probe, sleep(5000)]);
+    if (typeof text !== "string") return null;
+    return mp4TrackKind(Uint8Array.from(text, (ch) => ch.charCodeAt(0) & 0xff));
+}
+
 // Players that stream with Media Source Extensions (Facebook's, for one) may fetch the picture and
-// the sound as two files. When video holds only a picture, the sound is the audio-only file the
-// player fetched the most of alongside it.
-async function separateAudio(video, list) {
-    if ((await trackKind(video)) !== "video") return null;
+// the sound as two files. Returns the picture and its sound for best, the file chosen as the
+// video, with sound null when best holds both or can't be told. The player starts on both files
+// of one video together, so of the files of the other kind the one it started on nearest in time
+// to best belongs with it; an ad's or a neighboring video's start earlier or later.
+async function pictureAndSound(tabId, best, list) {
     const others = list
-        .filter((c) => c.kind === "file" && c !== video)
-        .sort((a, b) => b.size - a.size)
-        .slice(0, MAX_AUDIO_PROBES);
-    const kinds = await Promise.all(others.map(trackKind));
-    return others.find((_, i) => kinds[i] === "audio") || null;
+        .filter((c) => c.kind === "file" && c !== best)
+        .sort((a, b) => Math.abs(a.sentAt - best.sentAt) - Math.abs(b.sentAt - best.sentAt))
+        .slice(0, MAX_PAIR_PROBES);
+    // One round, so a cancelled download waits for at most one probe's timeout.
+    const [kind, ...kinds] = await Promise.all([best, ...others].map((c) => trackKind(tabId, c)));
+    const nearest = (wanted) => others.find((_, i) => kinds[i] === wanted) || null;
+    if (kind === "video") return { video: best, audio: nearest("audio") };
+    // The player fetched more of the sound than of the picture so far.
+    const video = kind === "audio" ? nearest("video") : null;
+    return video ? { video, audio: best } : { video: best, audio: null };
 }
 
 // --- Reading a tab ---------------------------------------------------------------------------
@@ -474,9 +494,9 @@ async function mediaJob(tabId, info) {
     const list = playerCaptures(tabId, player);
     const capture = list && bestOf(list);
     if (capture) {
-        const job = { url: capture.url, headers: { ...browserHeaders(info), ...capture.headers }, title: info.title };
-        const audio = capture.kind === "file" ? await separateAudio(capture, list) : null;
-        if (audio) job.audioUrl = audio.url;
+        const pair = capture.kind === "file" ? await pictureAndSound(tabId, capture, list) : { video: capture };
+        const job = { url: pair.video.url, headers: { ...browserHeaders(info), ...pair.video.headers }, title: info.title };
+        if (pair.audio) job.audioUrl = pair.audio.url;
         return job;
     }
     return player?.src ? { url: player.src, headers: browserHeaders(info), title: info.title } : null;

@@ -32,6 +32,7 @@ PAGES = {
     '/fresh': ('Fresh clip', "<script>fetch('/media/c.mp4?t=' + Date.now())</script>", True),
 }
 TOKEN_LIFETIME_S = 10
+SITE = 'http://127.0.0.1:8000'
 
 # A picture-only and a sound-only fragmented MP4, as a DASH player streams them.
 MEDIA_DIR = tempfile.mkdtemp()
@@ -69,7 +70,11 @@ class Site(BaseHTTPRequestHandler):
                 and (logged_in or (self.headers.get('Referer') == 'http://127.0.0.1:8000/'
                                    and not self.headers.get('X-Access'))):
             self.send_media()
-        elif url.path in ('/media/v.mp4', '/media/s.mp4') and query.get('sig') == ['dash-sig']:
+        elif url.path in ('/media/v.mp4', '/media/s.mp4') and query.get('sig') == ['dash-sig'] \
+                and ('bytestart' in query  # the player's fragments
+                     # The whole file, as the fallbacks ask for it: like a CDN with hotlink
+                     # protection it wants the site's Referer, and the test wants no login.
+                     or (not logged_in and (self.headers.get('Referer') or '').startswith(SITE + '/'))):
             with open(os.path.join(MEDIA_DIR, url.path[len('/media/'):]), 'rb') as f:
                 body = f.read()
             if 'bytestart' in query:

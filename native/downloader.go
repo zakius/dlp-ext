@@ -360,7 +360,12 @@ func originOf(raw string) string {
 func removeStaleJobFiles() {
 	paths, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-cookies-*.txt"))
 	pairs, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-media-*.json"))
-	paths = append(paths, pairs...)
+	for _, pair := range pairs {
+		// Only files: RemoveAll below would empty another tool's folder of that name.
+		if info, err := os.Lstat(pair); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.Remove(pair)
+		}
+	}
 	// Only folders laid out by writePagePlugin: another tool's may have the same prefix.
 	plugins, _ := filepath.Glob(filepath.Join(os.TempDir(), "ytdlp-page-*", "ytdlp_connector_page"))
 	for _, plugin := range plugins {
@@ -639,8 +644,8 @@ func buildYtdlpArgs(j ytdlpJob) []string {
 
 	switch preset {
 	case "1080p":
-		// The last choice is for a picture and sound of unknown height, such as a captured pair.
-		args = append(args, "-f", "bv*[height<=1080]+ba/b[height<=1080]/b/bv*+ba")
+		// The last choice is for a picture of unknown height and its sound, such as a captured pair.
+		args = append(args, "-f", "bv*[height<=1080]+ba/b[height<=1080]/b/bv*[height<=?1080]+ba")
 	case "audio":
 		if tools.Ffmpeg.Found {
 			args = append(args, "-x", "--audio-format", "mp3")
