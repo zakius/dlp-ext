@@ -7,6 +7,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+# Streamed MP4 files (fragmented, with a segment index), as a DASH player fetches them: the
+# picture and the sound of the video, and the picture of the next one, longer and larger.
+MEDIA_DIR = tempfile.mkdtemp()
+# One fragment a second (-g: a keyframe to start each), so the index lists several, as a whole
+# file's does.
+H264 = ['-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.0', '-pix_fmt', 'yuv420p', '-g', '25', '-an']
+for name, source, codec in (
+        ('v', 'testsrc=size=320x240:rate=25:duration=3', H264),
+        ('s', 'sine=frequency=440:duration=3', ['-c:a', 'aac', '-vn']),
+        ('n', 'testsrc2=size=640x480:rate=25:duration=6', H264)):
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', source, *codec,
+                    '-frag_duration', '1000000',
+                    '-movflags', 'dash+global_sidx', os.path.join(MEDIA_DIR, name + '.mp4')], check=True)
+MEDIA_SIZES = {name: os.path.getsize(os.path.join(MEDIA_DIR, name + '.mp4')) for name in 'vsn'}
+
 PAGES = {
     # Anyone may load it, so yt-dlp needs no help.
     '/public': ('Public clip', '<video controls src="/media/a.mp4?token=page-token"></video>', False),
@@ -22,25 +37,27 @@ PAGES = {
     # In-page navigation: a video plays, the URL changes, another plays. The download is the second.
     '/spa': ('Spa clip', "<script>fetch('/media/old.mp4?sig=old').then(() => {"
              " history.pushState(null, '', '/spa2'); setTimeout(() => fetch('/media/' + 'b.mp4?sig=' + 'player-sig'), 500); })</script>", True),
-    # Like Facebook's player: picture and sound are two files, fetched in fragments named in the
-    # query. The captured step must download both whole and merge them.
-    '/dash': ('Dash clip', "<script>"
-              "const get = (f, a, b) => fetch('/media/' + f + '.mp4?sig=' + 'dash-sig&bytestart=' + a + '&byteend=' + b);"
-              "get('v', 0, 999).then(() => get('s', 0, 499)).then(() => get('v', 1000, 4999)).then(() => get('s', 500, 999))"
+    # Like Facebook's player: it streams picture and sound as two files, fetched in fragments named
+    # in the query, and fetches more of the next video before them. Like any DASH player it sets
+    # the video's length from its manifest. The captured step must find this video's two files by
+    # their length, download them whole and merge them.
+    '/dash': ('Dash clip', '<video width="640" height="360"></video><script>'
+              f'const sizes = {MEDIA_SIZES};'
+              "const get = (f, a, b) => fetch('/media/' + f + '.mp4?sig=' + 'dash-sig&bytestart=' + a + '&byteend=' + b)"
+              ".then((r) => r.arrayBuffer());"
+              "const whole = async (f) => { const half = sizes[f] >> 1; return [await get(f, 0, half - 1), await get(f, half, sizes[f] - 1)]; };"
+              "const ms = new MediaSource(); document.querySelector('video').src = URL.createObjectURL(ms);"
+              "ms.addEventListener('sourceopen', async () => { ms.duration = 3; await whole('n');"
+              # Chromium takes no new SourceBuffer once one has media, so both come first.
+              " const buffers = { v: ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'), s: ms.addSourceBuffer('audio/mp4; codecs=\"mp4a.40.2\"') };"
+              " for (const f of ['v', 's']) { for (const part of await whole(f)) {"
+              "  buffers[f].appendBuffer(part); await new Promise((done) => buffers[f].addEventListener('updateend', done, { once: true })); } } });"
               "</script>", True),
     # A script fetches a link that expires: the fresh step, once the tab's own link has expired.
     '/fresh': ('Fresh clip', "<script>fetch('/media/c.mp4?t=' + Date.now())</script>", True),
 }
 TOKEN_LIFETIME_S = 10
 SITE = 'http://127.0.0.1:8000'
-
-# A picture-only and a sound-only fragmented MP4, as a DASH player streams them.
-MEDIA_DIR = tempfile.mkdtemp()
-for name, source, codec in (('v', 'testsrc=size=320x240:rate=25:duration=3', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-an']),
-                            ('s', 'sine=frequency=440:duration=3', ['-c:a', 'aac', '-vn'])):
-    subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', source, *codec,
-                    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', os.path.join(MEDIA_DIR, name + '.mp4')],
-                   check=True)
 
 
 class Site(BaseHTTPRequestHandler):
@@ -70,7 +87,7 @@ class Site(BaseHTTPRequestHandler):
                 and (logged_in or (self.headers.get('Referer') == 'http://127.0.0.1:8000/'
                                    and not self.headers.get('X-Access'))):
             self.send_media()
-        elif url.path in ('/media/v.mp4', '/media/s.mp4') and query.get('sig') == ['dash-sig'] \
+        elif url.path in ('/media/v.mp4', '/media/s.mp4', '/media/n.mp4') and query.get('sig') == ['dash-sig'] \
                 and ('bytestart' in query  # the player's fragments
                      # The whole file, as the fallbacks ask for it: like a CDN with hotlink
                      # protection it wants the site's Referer, and the test wants no login.

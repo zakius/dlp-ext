@@ -807,7 +807,10 @@ async function runFallbacks(d, failure) {
         updateBadge();
         persistSessionState();
         broadcastState();
-        const job = await prepareFallback(d.method, d, isCancelled);
+        // A step that breaks on something unexpected must not leave the download preparing.
+        const job = await prepareFallback(d.method, d, isCancelled).catch((err) => ({
+            skipped: `failed: ${err?.message || err}`,
+        }));
         if (isCancelled()) return;
         logStep(d, job);
         if (job.skipped) continue;
