@@ -19,7 +19,7 @@ const HIDDEN_LOAD_TIMEOUT_MS = 20000;
 const HIDDEN_SETTLE_MS = 6000; // after the hidden page loads, how long its player gets to ask for media
 const HIDDEN_MORE_MEDIA_MS = 2000; // after a file shows up, how long a playlist or the main video gets
 const TRACK_PROBE_BYTES = 64 << 10; // enough for the track list at the start of a streamed MP4
-const MAX_PAIR_PROBES = 6; // files besides the chosen one checked for its picture or sound
+const MAX_TRACK_PROBES = 8; // the largest files the player fetched, checked for their tracks
 
 // The request headers yt-dlp gets. It sends them to every host, and a site may name a login header
 // anything, so only headers known to carry no login are on the list. native/downloader.go has the
@@ -237,25 +237,35 @@ function playerCaptures(tabId, player) {
 }
 
 // The first playlist (the main one comes before the variants it lists), else the largest whole
-// file, which skips short clips like ads. Files that share a folder with two others are segments
-// of a stream, not whole files, unless the player fetched them in fragments.
+// file, which skips short clips like ads.
 function bestOf(list) {
-    const manifest = list.find((c) => c.kind === "manifest");
-    if (manifest) return manifest;
+    return list.find((c) => c.kind === "manifest") || wholeFiles(list)[0] || null;
+}
+
+// The whole files in list, largest first. Files that share a folder with two others are segments
+// of a stream, not whole files, unless the player fetched them in fragments.
+function wholeFiles(list) {
     const folder = (url) => url.split("?")[0].replace(/[^/]*$/, "");
     const perFolder = new Map();
     for (const c of list) perFolder.set(folder(c.url), (perFolder.get(folder(c.url)) || 0) + 1);
-    const whole = list.filter((c) => c.fragmented || perFolder.get(folder(c.url)) < 3);
-    return whole.sort((a, b) => b.size - a.size)[0] || null;
+    const whole = list.filter((c) => c.kind === "file" && (c.fragmented || perFolder.get(folder(c.url)) < 3));
+    return whole.sort((a, b) => b.size - a.size);
 }
 
-// "video" or "audio" when the start of an MP4 file lists tracks of only that kind, else null
-// (both kinds, not an MP4, or a track list that doesn't fit in bytes).
-function mp4TrackKind(bytes) {
+// What the start of an MP4 file says about it: {kind, duration}. kind is "video" or "audio" when
+// its tracks are all of that kind, else null; duration is in seconds, or null when unknown. Null
+// for anything but an MP4 whose track list fits in bytes.
+function mp4Tracks(bytes) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const text = (at) => String.fromCharCode(...bytes.subarray(at, at + 4));
     const handlers = new Set();
     let complete = false;
+    let timescale = 0;
+    let duration = 0; // from mvhd: a whole file's
+    let fragmentsDuration = 0; // from mehd: a streamed file's, whose mvhd says 0
+    let indexSeconds = 0; // from sidx, the index of a streamed file's segments, after moov
+    // A full box's version 1 has 64-bit times, version 0 32-bit ones.
+    const time = (at, version) => (version === 1 ? Number(view.getBigUint64(at)) : view.getUint32(at));
     const walk = (start, end, depth) => {
         for (let at = start; at + 8 <= end; ) {
             let size = view.getUint32(at);
@@ -269,24 +279,40 @@ function mp4TrackKind(bytes) {
             }
             if (size < header) return;
             const type = text(at + 4);
+            const body = at + header;
+            const fits = (length) => body + length <= end;
             if (depth === 0 && type === "moov") {
                 if (at + size > bytes.length) return; // cut off: tracks may be missing
                 complete = true;
             }
-            if (type === "moov" || type === "trak" || type === "mdia") {
-                walk(at + header, Math.min(at + size, end), depth + 1);
-            } else if (type === "hdlr" && at + header + 12 <= end) {
-                handlers.add(text(at + header + 8));
+            if (type === "moov" || type === "trak" || type === "mdia" || type === "mvex") {
+                walk(body, Math.min(at + size, end), depth + 1);
+            } else if (type === "hdlr" && fits(12)) {
+                handlers.add(text(body + 8));
+            } else if (type === "mvhd" && fits(32)) {
+                const version = bytes[body];
+                timescale = view.getUint32(body + (version === 1 ? 20 : 12));
+                duration = time(body + (version === 1 ? 24 : 16), version);
+            } else if (type === "mehd" && fits(bytes[body] === 1 ? 12 : 8)) {
+                fragmentsDuration = time(body + 4, bytes[body]);
+            } else if (type === "sidx" && depth === 0 && at + size <= end && !indexSeconds) {
+                const refs = body + (bytes[body] === 1 ? 28 : 20); // after the version's times
+                const indexScale = view.getUint32(body + 8);
+                let units = 0;
+                for (let i = 0; i < view.getUint16(refs + 2); i++) units += view.getUint32(refs + 4 + 12 * i + 4);
+                indexSeconds = indexScale ? units / indexScale : 0;
             }
-            if (depth === 0 && type === "moov") return;
+            if (depth === 0 && (type === "moof" || type === "mdat")) return; // the media itself
             at += size;
         }
     };
     walk(0, bytes.length, 0);
     if (!complete) return null;
-    if (handlers.has("vide") && !handlers.has("soun")) return "video";
-    if (handlers.has("soun") && !handlers.has("vide")) return "audio";
-    return null;
+    let kind = null;
+    if (handlers.has("vide") && !handlers.has("soun")) kind = "video";
+    if (handlers.has("soun") && !handlers.has("vide")) kind = "audio";
+    const units = duration || fragmentsDuration;
+    return { kind, duration: (timescale && units ? units / timescale : indexSeconds) || null };
 }
 
 // The first bytes of url, fetched in the frame whose player fetched the file, so the request
@@ -312,8 +338,8 @@ async function firstBytesInPage(url, max) {
     }
 }
 
-// What kind of tracks a captured file holds, from its first bytes: "video", "audio" or null.
-async function trackKind(tabId, capture) {
+// What the start of a captured file says about it (see mp4Tracks), or null.
+async function trackInfo(tabId, capture) {
     const probe = browser.scripting
         .executeScript({
             target: { tabId, frameIds: [capture.frameId] },
@@ -323,26 +349,39 @@ async function trackKind(tabId, capture) {
         .then(([injection]) => injection?.result, () => null);
     const text = await Promise.race([probe, sleep(5000)]);
     if (typeof text !== "string") return null;
-    return mp4TrackKind(Uint8Array.from(text, (ch) => ch.charCodeAt(0) & 0xff));
+    return mp4Tracks(Uint8Array.from(text, (ch) => ch.charCodeAt(0) & 0xff));
 }
 
-// Players that stream with Media Source Extensions (Facebook's, for one) may fetch the picture and
-// the sound as two files. Returns the picture and its sound for best, the file chosen as the
-// video, with sound null when best holds both or can't be told. The player starts on both files
-// of one video together, so of the files of the other kind the one it started on nearest in time
-// to best belongs with it; an ad's or a neighboring video's start earlier or later.
-async function pictureAndSound(tabId, best, list) {
-    const others = list
-        .filter((c) => c.kind === "file" && c !== best)
-        .sort((a, b) => Math.abs(a.sentAt - best.sentAt) - Math.abs(b.sentAt - best.sentAt))
-        .slice(0, MAX_PAIR_PROBES);
+// Whether two lengths in seconds are one video's. A picture and its sound may differ by a frame or
+// an audio packet; another video rarely comes within a second.
+function sameLength(a, b) {
+    return Math.abs(a - b) <= Math.max(1, 0.03 * Math.max(a, b));
+}
+
+// The files of the video the player shows, among the whole files it fetched: {video, audio}.
+// Players that stream with Media Source Extensions (Facebook's, for one) fetch the picture and the
+// sound as two files, and while the page is open they may also fetch other videos, such as the
+// next one or a preview. A file whose length differs from the player's is another video's, and
+// so is a sound whose length differs from the picture's. Of the rest, the picture is the largest
+// file (the player fetched the most of it), and its sound the one the player started on nearest
+// in time to it. audio is null when the picture holds both or can't be told; the result is null
+// when no file can be the player's.
+async function pictureAndSound(tabId, list, player) {
+    const files = wholeFiles(list).slice(0, MAX_TRACK_PROBES);
     // One round, so a cancelled download waits for at most one probe's timeout.
-    const [kind, ...kinds] = await Promise.all([best, ...others].map((c) => trackKind(tabId, c)));
-    const nearest = (wanted) => others.find((_, i) => kinds[i] === wanted) || null;
-    if (kind === "video") return { video: best, audio: nearest("audio") };
-    // The player fetched more of the sound than of the picture so far.
-    const video = kind === "audio" ? nearest("video") : null;
-    return video ? { video, audio: best } : { video: best, audio: null };
+    const infos = await Promise.all(files.map((c) => trackInfo(tabId, c)));
+    const fits = (c, length) => !length || c.duration == null || sameLength(c.duration, length);
+    const candidates = files
+        .map((capture, i) => ({ capture, kind: infos[i]?.kind ?? null, duration: infos[i]?.duration ?? null }))
+        .filter((c) => fits(c, player?.duration));
+    const picture = candidates.find((c) => c.kind !== "audio") || candidates[0];
+    if (!picture) return null;
+    if (picture.kind !== "video") return { video: picture.capture, audio: null };
+    const fromPicture = (c) => Math.abs(c.capture.sentAt - picture.capture.sentAt);
+    const sound = candidates
+        .filter((c) => c.kind === "audio" && fits(c, picture.duration))
+        .sort((a, b) => fromPicture(a) - fromPicture(b))[0];
+    return { video: picture.capture, audio: sound?.capture ?? null };
 }
 
 // --- Reading a tab ---------------------------------------------------------------------------
@@ -421,32 +460,37 @@ async function readTabInPage(url, maxBytes) {
     return info;
 }
 
-// The largest player in this frame, one that has loaded something before one that hasn't.
-function playerInPage() {
-    let best = null;
-    for (const el of document.querySelectorAll("video, audio")) {
+// The players in this frame: their size, whether they have a source and any media yet, what they
+// play when that's a URL, and their length once known.
+function playersInPage() {
+    return [...document.querySelectorAll("video, audio")].map((el) => {
         const { width, height } = el.getBoundingClientRect();
         const src = el.currentSrc || el.src;
-        const player = {
+        return {
             loaded: Boolean(src || el.srcObject),
+            hasMedia: el.readyState > 0,
             area: width * height,
             src: /^https?:/.test(src) ? src : null,
+            duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null,
         };
-        if (!best || player.loaded > best.loaded || (player.loaded === best.loaded && player.area > best.area)) {
-            best = player;
-        }
-    }
-    return best;
+    });
 }
 
-// The main player of all the tab's frames, as {frameId, src}; src is null when a script feeds it.
+// The tab's main player, as {frameId, src, duration, waiting}: in the frame of the largest player
+// that has loaded something (another frame's empty placeholder doesn't count), the largest player.
+// src is null when a script feeds it, duration null until it's known. waiting means the player has
+// no media yet, as before playback starts: what its frame fetched so far is other players', such
+// as a preview of the next video.
 async function mainPlayer(tabId) {
     const frames = await browser.scripting
-        .executeScript({ target: { tabId, allFrames: true }, func: playerInPage })
+        .executeScript({ target: { tabId, allFrames: true }, func: playersInPage })
         .catch(() => []);
-    const players = frames.filter((f) => f.result).map((f) => ({ frameId: f.frameId, ...f.result }));
+    const players = frames.flatMap((f) => (f.result || []).map((p) => ({ frameId: f.frameId, ...p })));
+    if (players.length === 0) return null;
     players.sort((a, b) => b.loaded - a.loaded || b.area - a.area);
-    return players[0] || null;
+    const { frameId } = players[0];
+    const [main] = players.filter((p) => p.frameId === frameId).sort((a, b) => b.area - a.area);
+    return { frameId, src: main.src, duration: main.duration, waiting: !main.src && !main.hasMedia };
 }
 
 // Reads the tab, and fetches url from it when url is given. Null without access to the tab
@@ -491,14 +535,18 @@ function sameDocument(a, b) {
 // What a tab offers beyond its page: what its player requested, else what the player plays.
 async function mediaJob(tabId, info) {
     const player = await mainPlayer(tabId);
+    if (player?.waiting) return null;
+    const job = (video, audio) => ({
+        url: video.url,
+        headers: { ...browserHeaders(info), ...video.headers },
+        title: info.title,
+        audioUrl: audio?.url,
+    });
     const list = playerCaptures(tabId, player);
-    const capture = list && bestOf(list);
-    if (capture) {
-        const pair = capture.kind === "file" ? await pictureAndSound(tabId, capture, list) : { video: capture };
-        const job = { url: pair.video.url, headers: { ...browserHeaders(info), ...pair.video.headers }, title: info.title };
-        if (pair.audio) job.audioUrl = pair.audio.url;
-        return job;
-    }
+    const best = list && bestOf(list);
+    if (best?.kind === "manifest") return job(best);
+    const pair = best && (await pictureAndSound(tabId, list, player));
+    if (pair) return job(pair.video, pair.audio);
     return player?.src ? { url: player.src, headers: browserHeaders(info), title: info.title } : null;
 }
 
@@ -667,7 +715,7 @@ async function prepareFallback(step, d, isCancelled) {
         if (!tab || !sameDocument(tab.url || "", d.url)) return { skipped: "the tab doesn't show this page" };
         const info = await readTab(tab.id);
         if (!info) return { skipped: "could not read the tab" };
-        return (await mediaJob(tab.id, info)) || { skipped: "the tab requested no media" };
+        return (await mediaJob(tab.id, info)) || { skipped: "the tab's main player requested no media yet" };
     }
     if (step === "fresh") {
         return loadFresh(d.url, tab, d, isCancelled);
