@@ -282,7 +282,26 @@ test("with no lengths known, the largest file's other half is the one fetched ne
     expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/v.mp4", "https://cdn.invalid/a.mp4"]);
 });
 
-test("a long video's sound must be within seconds of its picture's length", async () => {
+test("a sound that ends before its picture still goes with it, and the closest in length wins", async () => {
+    // As on Facebook: a 34.7 s picture with its 33.4 s sound, and another video's sound fetched
+    // nearer in time.
+    const files = { v: ["vide", 34.7], a: ["soun", 33.4], other: ["soun", 19.6] };
+    const { fetched, step } = tabWithFiles(files, [player({ duration: 34.7 })]);
+    fetched("1", "a", 1, 2000);
+    fetched("2", "v", 100, 9000);
+    fetched("3", "other", 101, 2000);
+    expect((await step()).audioUrl).toBe("https://cdn.invalid/a.mp4");
+});
+
+test("a silent video gets no other video's sound", async () => {
+    const { fetched, step } = tabWithFiles({ v: ["vide", 25.72], other: ["soun", 17.7] }, [player({ duration: 25.72 })]);
+    fetched("1", "v", 100, 9000);
+    fetched("2", "other", 101, 2000);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/v.mp4", undefined]);
+});
+
+test("of a long video's sounds, the one closest to its picture's length goes with it", async () => {
     const files = { v: ["vide", 600], close: ["soun", 617], exact: ["soun", 600] };
     const { fetched, step } = tabWithFiles(files, [player({ duration: 600 })]);
     fetched("1", "exact", 1, 2000);
