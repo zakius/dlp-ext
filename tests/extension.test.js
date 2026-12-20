@@ -22,7 +22,7 @@ function stub(api = {}) {
 // Returns a function that evaluates code among the extension's own functions and constants.
 function load(api, files = ["fallbacks.js"]) {
     const context = vm.createContext({
-        browser: stub(api), console, URL, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+        browser: stub(api), console, URL, TextEncoder, TextDecoder, atob, setTimeout, clearTimeout, setInterval, clearInterval,
     });
     for (const file of files) {
         vm.runInContext(readFileSync(`${import.meta.dir}/../extension/${file}`, "utf8"), context);
@@ -137,7 +137,14 @@ const u32 = (n) => new Uint8Array([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, 
 // A whole file's header gives its length in mvhd; a streamed one's says 0 there and gives it in mehd.
 const mvhd = (timescale, duration) => box("mvhd", new Uint8Array(12), u32(timescale), u32(duration), new Uint8Array(80));
 const mehd = (duration) => box("mvex", box("mehd", new Uint8Array(4), u32(duration)));
-const mp4 = (handler, seconds) => [box("ftyp", "isom"), box("moov", mvhd(1000, 0), mehd(seconds * 1000), track(handler)), box("moof")];
+// Its fragments' media is media (a name, or a list of them, one a fragment), so it differs from
+// other files' as real ones do; their timing and sizes (moof) are the same as other files', as
+// files encoded alike can be.
+const mp4 = (handler, seconds, media = "") => [
+    box("ftyp", "isom"),
+    box("moov", mvhd(1000, 0), mehd(seconds * 1000), track(handler)),
+    ...[media].flat().flatMap((m) => [box("moof", "timing and sizes"), box("mdat", `media of ${m}`)]),
+];
 
 function mp4Tracks(run, ...boxes) {
     const bytes = [...boxes.flatMap((b) => [...b])];
@@ -180,16 +187,20 @@ function tabWithFiles(files, players = []) {
             executeScript: async ({ func, args }) => {
                 if (func.name === "playersInPage") return [{ frameId: 0, result: players }];
                 if (func.name === "readTabInPage") return [{ frameId: 0, result: info }];
+                if (func.name === "appendedInPage") return [{ frameId: 0, result: players[args[0]].appended ?? null }];
                 const name = /\/([\w-]+)\.mp4/.exec(args[0])[1];
-                const bytes = files[name] ? mp4(...files[name]).flatMap((b) => [...b]) : [0x1a, 0x45, 0xdf, 0xa3];
+                const bytes = files[name] ? mp4(files[name][0], files[name][1], files[name][2] ?? name).flatMap((b) => [...b]) : [0x1a, 0x45, 0xdf, 0xa3];
                 return [{ frameId: 0, result: asText(bytes) }];
             },
         },
     });
-    const fetched = (id, name, at, size) =>
-        request(run, { id, at, size, type: "video/mp4", url: `https://cdn.invalid/${name}.mp4?bytestart=0&byteend=${size - 1}` });
+    const fetched = (id, name, at, size, query = "", host = "cdn.invalid") =>
+        request(run, { id, at, size, type: "video/mp4", url: `https://${host}/${name}.mp4?${query}bytestart=0&byteend=${size - 1}` });
     const step = () => run(`prepareFallback("captured", { tabId: 1, url: "${url}" }, () => false)`);
-    return { run, fetched, step };
+    // What hook.js would note of the file named name, appended to a player's buffer.
+    const appendedPrints = (name) =>
+        run(`fragmentPrints(new Uint8Array(${JSON.stringify(mp4(files[name][0], files[name][1], files[name][2] ?? name).flatMap((b) => [...b]))}))`);
+    return { run, fetched, step, appendedPrints };
 }
 
 const player = (extra) => ({ loaded: true, hasMedia: true, playing: true, area: 1000, src: null, duration: null, ...extra });
@@ -204,7 +215,255 @@ test("a sound smaller than a feed's other videos is still found", async () => {
     fetched("a", "post-a", 51, 100);
     const job = await step();
     expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/post-v.mp4", "https://cdn.invalid/post-a.mp4"]);
-    expect(job.checked).toStartWith("checked 18 of 18 files, the player's 30.0 s: video 30.0 s, video 60.0 s");
+    expect(job.checked).toStartWith("by link and length; checked 18 of 18 files, the player's 30.0 s: video 30.0 s, video 60.0 s");
+});
+
+test("what the page's hook saw appended picks the files, whatever their lengths", async () => {
+    // A sound far shorter than its picture, and a decoy as long as the picture fetched beside it.
+    const files = { v: ["vide", 30], a: ["soun", 12], decoy: ["soun", 30] };
+    const players = [player({ duration: 30 })];
+    const { fetched, step, appendedPrints } = tabWithFiles(files, players);
+    players[0].appended = [
+        { type: "video", streams: [[...appendedPrints("v")]] },
+        { type: "audio", streams: [[...appendedPrints("a")]] },
+    ];
+    fetched("1", "a", 1, 2000);
+    fetched("2", "v", 100, 9000);
+    fetched("3", "decoy", 101, 2000);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/v.mp4", "https://cdn.invalid/a.mp4"]);
+    expect(job.checked).toStartWith("as the player appended them;");
+});
+
+// Loads hook.js into a page of fake media objects: {page, look, MediaSource}.
+function hookedPage() {
+    class SourceBuffer {
+        appendBuffer(data) {
+            if (this.rejects) throw new Error("InvalidStateError");
+        }
+        abort() {}
+    }
+    class MediaSource {
+        sourceBuffers = [];
+        addSourceBuffer() {
+            const buffer = new SourceBuffer();
+            this.sourceBuffers.push(buffer);
+            return buffer;
+        }
+    }
+    let n = 0;
+    const page = vm.createContext({ MediaSource, SourceBuffer, URL: { createObjectURL: () => `blob:page/${++n}` } });
+    vm.runInContext("globalThis.globalThis = globalThis;", page);
+    vm.runInContext(readFileSync(`${import.meta.dir}/../extension/hook.js`, "utf8"), page);
+    const look = vm.runInContext('globalThis[Symbol.for("dlp-ext.appended")]', page);
+    const attach = () => {
+        const source = new MediaSource();
+        return { source, el: { currentSrc: vm.runInContext("URL", page).createObjectURL(source), srcObject: null } };
+    };
+    return { look, attach, page };
+}
+
+test("hook.js fingerprints what a player appends as fallbacks.js fingerprints the file", () => {
+    const run = load();
+    const bytes = (name) => new Uint8Array(mp4("vide", 3, name).flatMap((b) => [...b]));
+    const printsOf = (file) => [...run(`fragmentPrints(new Uint8Array(${JSON.stringify([...file])}))`)];
+    const file = bytes("this video");
+    expect(printsOf(file).length).toBe(1);
+    // Files whose timing and sizes match but whose media differs don't share a print.
+    expect(printsOf(bytes("another video"))).not.toEqual(printsOf(file));
+
+    const { look, attach } = hookedPage();
+    const { source, el } = attach();
+    const buffer = source.addSourceBuffer('video/mp4; codecs="avc1"');
+    // Cut anywhere, as a player appends what it fetches in chunks: in the moof's header, then in
+    // the media.
+    for (const [from, to] of [[0, 60], [60, file.length - 30], [file.length - 30, file.length - 3], [file.length - 3, file.length]]) {
+        buffer.appendBuffer(file.subarray(from, to));
+    }
+    expect(look(el)).toEqual([{ type: "video", streams: [printsOf(file)] }]);
+
+    // A rejected append isn't noted, a removed buffer isn't listed, and a buffer that starts
+    // another file starts another stream.
+    const second = source.addSourceBuffer('audio/mp4; codecs="mp4a"');
+    second.rejects = true;
+    expect(() => second.appendBuffer(bytes("rejected"))).toThrow("InvalidStateError"); // as the page would see it
+    expect(look(el)[1]).toEqual({ type: "audio", streams: [[]] });
+    source.sourceBuffers.pop();
+    buffer.appendBuffer(bytes("next video"));
+    expect(look(el)).toEqual([{ type: "video", streams: [printsOf(file), printsOf(bytes("next video"))] }]);
+
+    // Only the first 8 distinct fragments count, on both sides.
+    const repeats = new Uint8Array(mp4("vide", 3, [...Array(8).fill("same"), "other"]).flatMap((b) => [...b]));
+    expect(printsOf(repeats).length).toBe(2);
+    const third = attach();
+    third.source.addSourceBuffer("video/mp4").appendBuffer(repeats);
+    expect(look(third.el)[0].streams).toEqual([printsOf(repeats)]);
+});
+
+test("hook.js leaves what the page can see as it was, and reads any kind of view", () => {
+    const { look, attach, page } = hookedPage();
+    const { source, el } = attach();
+    const file = new Uint8Array(mp4("vide", 3, "x").flatMap((b) => [...b]));
+    vm.runInContext('/(kept)/.exec("kept")', page);
+    // A DataView made in another frame (here, outside the page's context).
+    source.addSourceBuffer("video/mp4").appendBuffer(new DataView(file.buffer));
+    expect(vm.runInContext("RegExp.$1", page)).toBe("kept");
+    expect(look(el)[0].streams[0].length).toBe(1);
+    const wrapped = vm.runInContext("SourceBuffer.prototype.appendBuffer", page);
+    expect([wrapped.name, wrapped.length]).toEqual(["appendBuffer", 1]);
+});
+
+test("a buffer the hook saw nothing appended to yet still lets the other one pick its file", async () => {
+    // The picture's buffer was fed; the sound's not yet, so the sound is found by length.
+    const files = { v: ["vide", 30], a: ["soun", 29.6], decoy: ["soun", 12] };
+    const players = [player({ duration: 30 })];
+    const { fetched, step, appendedPrints } = tabWithFiles(files, players);
+    players[0].appended = [{ type: "video", streams: [[...appendedPrints("v")]] }, { type: "audio", streams: [[]] }];
+    fetched("1", "a", 1, 2000);
+    fetched("2", "v", 100, 9000);
+    fetched("3", "decoy", 101, 2000);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/v.mp4", "https://cdn.invalid/a.mp4"]);
+    expect(job.checked).toStartWith("partly as the player appended them;");
+});
+
+test("what the page answers about its player must look right, or it isn't used", () => {
+    const run = load();
+    const valid = (value) => run(`validAppended(${JSON.stringify(value)})`);
+    expect(valid([{ type: "video", streams: [["1a2b"]] }])).not.toBeNull();
+    expect(valid([{ type: "video", streams: [["<script>"]] }])).toBeNull();
+    expect(valid([{ type: "picture", streams: [] }])).toBeNull();
+    expect(valid({ length: 1 })).toBeNull();
+    expect(run('validAppended([{ type: "video", streams: [["1a2b"], , ] }])')).toBeNull(); // a hole
+});
+
+test("files a player was seen playing win over a playlist in its frame", async () => {
+    const files = { v: ["vide", 30], a: ["soun", 30] };
+    const players = [player({ duration: 30 })];
+    const { run, fetched, step, appendedPrints } = tabWithFiles(files, players);
+    players[0].appended = [
+        { type: "video", streams: [[...appendedPrints("v")]] },
+        { type: "audio", streams: [[...appendedPrints("a")]] },
+    ];
+    request(run, { id: "ad", url: "https://ads.invalid/ad.m3u8", at: 1 });
+    fetched("1", "v", 2, 9000);
+    fetched("2", "a", 3, 2000);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/v.mp4", "https://cdn.invalid/a.mp4"]);
+});
+
+test("a buffer reused for the next video doesn't pair the last video's file", async () => {
+    // The sound's buffer holds the last video's 90 s sound, then a start the hook saw nothing
+    // checked of: the sound is found by length.
+    const files = { v: ["vide", 30], old: ["soun", 90], a: ["soun", 30] };
+    const players = [player({ duration: 30 })];
+    const { fetched, step, appendedPrints } = tabWithFiles(files, players);
+    players[0].appended = [
+        { type: "video", streams: [[...appendedPrints("v")]] },
+        { type: "audio", streams: [[...appendedPrints("old")], ["5eed"]] },
+    ];
+    fetched("1", "old", 1, 50000);
+    fetched("2", "v", 100, 9000);
+    fetched("3", "a", 101, 2000);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/v.mp4", "https://cdn.invalid/a.mp4"]);
+});
+
+test("videos that open alike are told apart by the fragments after", async () => {
+    const files = { red: ["vide", 3, ["black", "red"]], blue: ["vide", 3, ["black", "blue"]] };
+    const players = [player({ duration: 3 })];
+    const { fetched, step, appendedPrints } = tabWithFiles(files, players);
+    players[0].appended = [{ type: "video", streams: [[...appendedPrints("blue")]] }];
+    fetched("1", "red", 1, 90000);
+    fetched("2", "blue", 2, 2000);
+    expect((await step()).url).toBe("https://cdn.invalid/blue.mp4");
+});
+
+test("a video player's sound alone doesn't beat a playlist", async () => {
+    const files = { a: ["soun", 30] };
+    const players = [player({ duration: 30 })];
+    const { run, fetched, step, appendedPrints } = tabWithFiles(files, players);
+    players[0].appended = [{ type: "audio", streams: [[...appendedPrints("a")]] }];
+    request(run, { id: "m", url: "https://cdn.invalid/main.m3u8", at: 1 });
+    fetched("1", "a", 2, 2000);
+    expect((await step()).url).toBe("https://cdn.invalid/main.m3u8");
+});
+
+test("a playlist beside whole files doesn't make them segments", () => {
+    const run = load();
+    const list = [
+        { kind: "manifest", url: "https://cdn.invalid/x/ad.mpd", size: 1 },
+        { kind: "file", url: "https://cdn.invalid/x/v.mp4", size: 9 },
+        { kind: "file", url: "https://cdn.invalid/x/a.mp4", size: 5 },
+    ];
+    expect(run(`wholeFiles(${JSON.stringify(list)}).map((c) => c.url)`)).toEqual(["https://cdn.invalid/x/v.mp4", "https://cdn.invalid/x/a.mp4"]);
+});
+
+test("a picture whose length contradicts the player's isn't taken", async () => {
+    const files = { a: ["soun", 30], long: ["vide", 33], unknown: ["vide", 0] };
+    const { fetched, step } = tabWithFiles(files, [player({ duration: 30 })]);
+    fetched("1", "a", 1, 90000);
+    fetched("2", "long", 2, 9000);
+    fetched("3", "unknown", 3, 5000);
+    expect((await step()).url).toBe("https://cdn.invalid/unknown.mp4");
+});
+
+test("past another video's sound, the picture still gets its own", async () => {
+    const link = (id, tag) => `efg=${Buffer.from(`{"vencode_tag":"${tag}","xpv_asset_id":${id}}`).toString("base64url")}&`;
+    const cdn = "video.xx.fbcdn.net";
+    const files = { x: ["soun", 30], v: ["vide", 30], a: ["soun", 29.5] };
+    const { fetched, step } = tabWithFiles(files, [player({ duration: 30 })]);
+    fetched("1", "x", 1, 90000, link(2, "dash_audio"), cdn);
+    fetched("2", "v", 2, 9000, link(1, "dash_vp9_540p"), cdn);
+    fetched("3", "a", 3, 2000, link(1, "dash_audio"), cdn);
+    const job = await step();
+    expect([job.url.split("?")[0], job.audioUrl.split("?")[0]]).toEqual([`https://${cdn}/v.mp4`, `https://${cdn}/a.mp4`]);
+});
+
+test("a close sound doesn't stop the search for a closer one", async () => {
+    const files = { v: ["vide", 30], close: ["soun", 29.1], exact: ["soun", 30] };
+    for (let i = 0; i < 14; i++) files[`other-${i}`] = ["vide", 60];
+    const { fetched, step } = tabWithFiles(files, [player({ duration: 30 })]);
+    fetched("v", "v", 50, 90000);
+    fetched("c", "close", 49, 60000);
+    for (let i = 0; i < 14; i++) fetched(`o${i}`, `other-${i}`, i, 50000);
+    fetched("e", "exact", 51, 100);
+    expect((await step()).audioUrl).toBe("https://cdn.invalid/exact.mp4");
+});
+
+test("a sound may end early, but not run long", () => {
+    const run = load();
+    expect([run("soundFits(33.4, 34.7)"), run("soundFits(600.4, 600)"), run("soundFits(650, 600)"), run("soundFits(17.7, 25.72)")]).toEqual([
+        true,
+        true,
+        false,
+        false,
+    ]);
+});
+
+test("Facebook's links name the video, so its picture goes with its own sound or none", async () => {
+    // The ids are too large for a JS number, and one apart.
+    const link = (id, tag) => `efg=${Buffer.from(`{"vencode_tag":"${tag}","video_id":1,"xpv_asset_id":${id},"duration_s":30}`).toString("base64url")}&`;
+    const pic = link("10155529876156509", "dash_vp9-basic-gen2_540p");
+    const own = link("10155529876156509", "dash_v3_426_crf_23_main_3.0_frag_2_audio");
+    const other = link("10155529876156510", "dash_v3_426_crf_23_main_3.0_frag_2_audio");
+    const files = { v: ["vide", 30], a: ["soun", 25], b: ["soun", 30] };
+    const cdn = "video.xx.fbcdn.net";
+    const first = tabWithFiles(files, [player({ duration: 30 })]);
+    first.fetched("1", "v", 100, 9000, pic, cdn);
+    first.fetched("2", "a", 1, 2000, own, cdn);
+    first.fetched("3", "b", 101, 2000, other, cdn);
+    expect((await first.step()).audioUrl).toBe(`https://${cdn}/a.mp4?${own.slice(0, -1)}`);
+    // Without its own sound, a silent video gets none, even one of its length.
+    const second = tabWithFiles(files, [player({ duration: 30 })]);
+    second.fetched("1", "v", 100, 9000, pic, cdn);
+    second.fetched("3", "b", 101, 2000, other, cdn);
+    expect((await second.step()).audioUrl).toBeUndefined();
+    // Elsewhere the parameter means nothing.
+    const third = tabWithFiles(files, [player({ duration: 30 })]);
+    third.fetched("1", "v", 100, 9000, pic);
+    third.fetched("3", "b", 101, 2000, other);
+    expect((await third.step()).audioUrl).toBe(`https://cdn.invalid/b.mp4?${other.slice(0, -1)}`);
 });
 
 test("of two players that show as much, the playing one is the main one", async () => {
