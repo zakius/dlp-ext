@@ -38,20 +38,27 @@ PAGES = {
     '/spa': ('Spa clip', "<script>fetch('/media/old.mp4?sig=old').then(() => {"
              " history.pushState(null, '', '/spa2'); setTimeout(() => fetch('/media/' + 'b.mp4?sig=' + 'player-sig'), 500); })</script>", True),
     # Like Facebook's player: it streams picture and sound as two files, fetched in fragments named
-    # in the query, and fetches more of the next video before them. Like any DASH player it sets
-    # the video's length from its manifest. The captured step must find this video's two files by
+    # in the query. Like its reels, the next video plays first in a player as large, out of view
+    # and first on the page, and the player fetches more of it. Like any DASH player it sets each
+    # video's length from its manifest. The captured step must find the shown video's two files by
     # their length, download them whole and merge them.
-    '/dash': ('Dash clip', '<video width="640" height="360"></video><script>'
+    '/dash': ('Dash clip', '<video width="640" height="360" style="position: absolute; top: 200vh"></video>'
+              '<video width="640" height="360"></video><script>'
               f'const sizes = {MEDIA_SIZES};'
               "const get = (f, a, b) => fetch('/media/' + f + '.mp4?sig=' + 'dash-sig&bytestart=' + a + '&byteend=' + b)"
               ".then((r) => r.arrayBuffer());"
               "const whole = async (f) => { const half = sizes[f] >> 1; return [await get(f, 0, half - 1), await get(f, half, sizes[f] - 1)]; };"
-              "const ms = new MediaSource(); document.querySelector('video').src = URL.createObjectURL(ms);"
-              "ms.addEventListener('sourceopen', async () => { ms.duration = 3; await whole('n');"
-              # Chromium takes no new SourceBuffer once one has media, so both come first.
-              " const buffers = { v: ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'), s: ms.addSourceBuffer('audio/mp4; codecs=\"mp4a.40.2\"') };"
-              " for (const f of ['v', 's']) { for (const part of await whole(f)) {"
-              "  buffers[f].appendBuffer(part); await new Promise((done) => buffers[f].addEventListener('updateend', done, { once: true })); } } });"
+              "const picture = 'video/mp4; codecs=\"avc1.42E01E\"', sound = 'audio/mp4; codecs=\"mp4a.40.2\"';"
+              "const play = (el, length, files) => new Promise((played) => {"
+              " const ms = new MediaSource(); el.muted = true; el.src = URL.createObjectURL(ms);"
+              " ms.addEventListener('sourceopen', async () => { ms.duration = length;"
+              # Chromium takes no new SourceBuffer once one has media, so all come first.
+              "  const buffers = files.map(([f, type]) => [f, ms.addSourceBuffer(type)]);"
+              "  for (const [f, buffer] of buffers) { for (const part of await whole(f)) {"
+              "   buffer.appendBuffer(part); await new Promise((done) => buffer.addEventListener('updateend', done, { once: true })); } }"
+              "  el.play().catch(() => {}); played(); }, { once: true }); });"
+              "const [next, shown] = document.querySelectorAll('video');"
+              "play(next, 6, [['n', picture]]).then(() => play(shown, 3, [['v', picture], ['s', sound]]));"
               "</script>", True),
     # A script fetches a link that expires: the fresh step, once the tab's own link has expired.
     '/fresh': ('Fresh clip', "<script>fetch('/media/c.mp4?t=' + Date.now())</script>", True),
