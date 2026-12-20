@@ -154,13 +154,21 @@ test("the start of an MP4 file tells a picture-only file from a sound-only one, 
     const sidx = box("sidx", new Uint8Array(8), u32(48000), new Uint8Array(10), new Uint8Array([0, 2]),
         u32(0), u32(96000), u32(0), u32(0), u32(48000), u32(0));
     expect(mp4Tracks(run, ftyp, box("moov", track("soun")), sidx, box("moof")).duration).toBe(3);
+    // With -movflags dash alone each fragment has its own index: the first one's length isn't the file's.
+    const firstFragment = box("sidx", new Uint8Array(8), u32(48000), new Uint8Array(10), new Uint8Array([0, 1]),
+        u32(0), u32(96000), u32(0));
+    expect(mp4Tracks(run, ftyp, box("moov", track("soun")), firstFragment, box("moof")).duration).toBeNull();
+    // An index too short for what it says is ignored, not read past.
+    const short = box("sidx", new Uint8Array(8), u32(48000), new Uint8Array(10), new Uint8Array([0, 200]), u32(0));
+    expect(mp4Tracks(run, ftyp, box("moov", track("soun")), short, box("moof")).duration).toBeNull();
     // The track list is cut off, so a sound track may follow.
     expect(mp4Tracks(run, ftyp, box("moov", track("vide"), track("soun")).subarray(0, 150))).toBeNull();
     expect(mp4Tracks(run, new TextEncoder().encode("\x1aE\xdf\xa3 webm"))).toBeNull();
 });
 
-// A tab whose player fetched files, each an MP4 of a kind and length: {name: [handler, seconds]}.
-// players is what playersInPage finds in the page.
+// A tab whose player fetched files, each an MP4 of a kind and length: {name: [handler, seconds]},
+// where 0 seconds is an unknown length; null for a file that isn't an MP4. players is what
+// playersInPage finds in the page.
 function tabWithFiles(files, players = []) {
     // What firstBytesInPage hands back: one character per byte, as x-user-defined decodes them.
     const asText = (bytes) => String.fromCharCode(...[...bytes].map((b) => (b < 0x80 ? b : 0xf700 + b)));
@@ -173,7 +181,7 @@ function tabWithFiles(files, players = []) {
                 if (func.name === "playersInPage") return [{ frameId: 0, result: players }];
                 if (func.name === "readTabInPage") return [{ frameId: 0, result: info }];
                 const name = /\/([\w-]+)\.mp4/.exec(args[0])[1];
-                const bytes = mp4(...files[name]).flatMap((b) => [...b]);
+                const bytes = files[name] ? mp4(...files[name]).flatMap((b) => [...b]) : [0x1a, 0x45, 0xdf, 0xa3];
                 return [{ frameId: 0, result: asText(bytes) }];
             },
         },
@@ -210,10 +218,53 @@ test("the sound the player fetched more of than the picture still goes with it",
 });
 
 test("before the main player has any media, what the tab fetched is another player's", async () => {
-    const waiting = { loaded: true, hasMedia: false, area: 1000, src: null, duration: null };
+    const waiting = { loaded: false, hasMedia: false, area: 1000, src: null, duration: null };
     const { fetched, step } = tabWithFiles({ "next-v": ["vide", 40] }, [waiting, player({ area: 10, duration: 40 })]);
     fetched("1", "next-v", 1, 9000);
     expect((await step()).skipped).toBe("the tab's main player requested no media yet");
+});
+
+test("a player that has its source but no media yet may still be fetching its own playlist", async () => {
+    const starting = { loaded: true, hasMedia: false, area: 1000, src: null, duration: null };
+    const { run, step } = tabWithFiles({}, [starting]);
+    request(run, { id: "1", url: "https://cdn.invalid/main.m3u8", at: 1 });
+    expect((await step()).url).toBe("https://cdn.invalid/main.m3u8");
+});
+
+test("a file of the player's length goes before a larger one whose length is unknown", async () => {
+    const files = { preview: null, "post-v": ["vide", 600], "post-a": ["soun", 600] };
+    const { fetched, step } = tabWithFiles(files, [player({ duration: 600 })]);
+    fetched("1", "preview", 1, 90000);
+    fetched("2", "post-v", 2, 40000);
+    fetched("3", "post-a", 3, 10000);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/post-v.mp4", "https://cdn.invalid/post-a.mp4"]);
+});
+
+test("a sound player takes the sound, not a larger picture", async () => {
+    const { fetched, step } = tabWithFiles({ intro: null, episode: ["soun", 0] }, [player({ audio: true, duration: 1800 })]);
+    fetched("1", "intro", 1, 90000);
+    fetched("2", "episode", 2, 40000);
+    expect((await step()).url).toBe("https://cdn.invalid/episode.mp4");
+});
+
+test("with no lengths known, the largest file's other half is the one fetched nearest in time", async () => {
+    const files = { other: ["vide", 0], a: ["soun", 0], v: ["vide", 0] };
+    const { fetched, step } = tabWithFiles(files, [player()]);
+    fetched("1", "other", 1, 3000);
+    fetched("2", "a", 100, 9000);
+    fetched("3", "v", 101, 2000);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/v.mp4", "https://cdn.invalid/a.mp4"]);
+});
+
+test("a long video's sound must be within seconds of its picture's length", async () => {
+    const files = { v: ["vide", 600], close: ["soun", 617], exact: ["soun", 600] };
+    const { fetched, step } = tabWithFiles(files, [player({ duration: 600 })]);
+    fetched("1", "exact", 1, 2000);
+    fetched("2", "v", 100, 9000);
+    fetched("3", "close", 101, 2000);
+    expect((await step()).audioUrl).toBe("https://cdn.invalid/exact.mp4");
 });
 
 test("the main player's frame decides which capture is the video", () => {

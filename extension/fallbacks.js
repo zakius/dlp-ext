@@ -19,7 +19,7 @@ const HIDDEN_LOAD_TIMEOUT_MS = 20000;
 const HIDDEN_SETTLE_MS = 6000; // after the hidden page loads, how long its player gets to ask for media
 const HIDDEN_MORE_MEDIA_MS = 2000; // after a file shows up, how long a playlist or the main video gets
 const TRACK_PROBE_BYTES = 64 << 10; // enough for the track list at the start of a streamed MP4
-const MAX_TRACK_PROBES = 8; // the largest files the player fetched, checked for their tracks
+const MAX_TRACK_PROBES = 16; // the largest files the player fetched, checked for their tracks
 
 // The request headers yt-dlp gets. It sends them to every host, and a site may name a login header
 // anything, so only headers known to carry no login are on the list. native/downloader.go has the
@@ -264,6 +264,7 @@ function mp4Tracks(bytes) {
     let duration = 0; // from mvhd: a whole file's
     let fragmentsDuration = 0; // from mehd: a streamed file's, whose mvhd says 0
     let indexSeconds = 0; // from sidx, the index of a streamed file's segments, after moov
+    let sawIndex = false;
     // A full box's version 1 has 64-bit times, version 0 32-bit ones.
     const time = (at, version) => (version === 1 ? Number(view.getBigUint64(at)) : view.getUint32(at));
     const walk = (start, end, depth) => {
@@ -295,12 +296,19 @@ function mp4Tracks(bytes) {
                 duration = time(body + (version === 1 ? 24 : 16), version);
             } else if (type === "mehd" && fits(bytes[body] === 1 ? 12 : 8)) {
                 fragmentsDuration = time(body + 4, bytes[body]);
-            } else if (type === "sidx" && depth === 0 && at + size <= end && !indexSeconds) {
+            } else if (type === "sidx" && depth === 0 && at + size <= end && fits(32)) {
+                // Only the first index counts. One with a single entry may index just the first
+                // fragment, as when every fragment has its own (ffmpeg's -movflags dash), so its
+                // length is the file's only when it indexes several.
                 const refs = body + (bytes[body] === 1 ? 28 : 20); // after the version's times
-                const indexScale = view.getUint32(body + 8);
-                let units = 0;
-                for (let i = 0; i < view.getUint16(refs + 2); i++) units += view.getUint32(refs + 4 + 12 * i + 4);
-                indexSeconds = indexScale ? units / indexScale : 0;
+                const count = view.getUint16(refs + 2);
+                if (!sawIndex && count > 1 && refs + 4 + 12 * count <= at + size) {
+                    let units = 0;
+                    for (let i = 0; i < count; i++) units += view.getUint32(refs + 4 + 12 * i + 4);
+                    const indexScale = view.getUint32(body + 8);
+                    indexSeconds = indexScale ? units / indexScale : 0;
+                }
+                sawIndex = true;
             }
             if (depth === 0 && (type === "moof" || type === "mdat")) return; // the media itself
             at += size;
@@ -349,39 +357,57 @@ async function trackInfo(tabId, capture) {
         .then(([injection]) => injection?.result, () => null);
     const text = await Promise.race([probe, sleep(5000)]);
     if (typeof text !== "string") return null;
-    return mp4Tracks(Uint8Array.from(text, (ch) => ch.charCodeAt(0) & 0xff));
+    try {
+        return mp4Tracks(Uint8Array.from(text, (ch) => ch.charCodeAt(0) & 0xff));
+    } catch {
+        return null; // a box that says it is larger than it is
+    }
 }
 
 // Whether two lengths in seconds are one video's. A picture and its sound may differ by a frame or
 // an audio packet; another video rarely comes within a second.
 function sameLength(a, b) {
-    return Math.abs(a - b) <= Math.max(1, 0.03 * Math.max(a, b));
+    return Math.abs(a - b) <= Math.max(1, 0.005 * Math.max(a, b));
 }
 
 // The files of the video the player shows, among the whole files it fetched: {video, audio}.
 // Players that stream with Media Source Extensions (Facebook's, for one) fetch the picture and the
 // sound as two files, and while the page is open they may also fetch other videos, such as the
 // next one or a preview. A file whose length differs from the player's is another video's, and
-// so is a sound whose length differs from the picture's. Of the rest, the picture is the largest
-// file (the player fetched the most of it), and its sound the one the player started on nearest
-// in time to it. audio is null when the picture holds both or can't be told; the result is null
-// when no file can be the player's.
+// so is a sound whose length differs from the picture's. Files whose length matches the player's
+// come first, then those of unknown length (not an MP4, or its track list isn't at the start);
+// in each group the largest first, as the player fetched the most of it. The picture's sound is
+// the one the player started on nearest in time to it, and the other way round. An <audio>
+// player's file is a sound, so video holds the sound. audio is null when the picture holds both or
+// can't be told; the result is null when no file can be the player's.
 async function pictureAndSound(tabId, list, player) {
     const files = wholeFiles(list).slice(0, MAX_TRACK_PROBES);
     // One round, so a cancelled download waits for at most one probe's timeout.
     const infos = await Promise.all(files.map((c) => trackInfo(tabId, c)));
+    const all = files.map((capture, i) => ({ capture, kind: infos[i]?.kind ?? null, duration: infos[i]?.duration ?? null }));
     const fits = (c, length) => !length || c.duration == null || sameLength(c.duration, length);
-    const candidates = files
-        .map((capture, i) => ({ capture, kind: infos[i]?.kind ?? null, duration: infos[i]?.duration ?? null }))
-        .filter((c) => fits(c, player?.duration));
-    const picture = candidates.find((c) => c.kind !== "audio") || candidates[0];
-    if (!picture) return null;
-    if (picture.kind !== "video") return { video: picture.capture, audio: null };
-    const fromPicture = (c) => Math.abs(c.capture.sentAt - picture.capture.sentAt);
-    const sound = candidates
-        .filter((c) => c.kind === "audio" && fits(c, picture.duration))
-        .sort((a, b) => fromPicture(a) - fromPicture(b))[0];
-    return { video: picture.capture, audio: sound?.capture ?? null };
+    const candidates = [
+        ...all.filter((c) => player?.duration && c.duration != null && sameLength(c.duration, player.duration)),
+        ...all.filter((c) => !player?.duration || c.duration == null),
+    ];
+    const [first] = candidates;
+    if (!first) return null;
+    if (player?.audio) {
+        const sound = candidates.find((c) => c.kind === "audio") || candidates.find((c) => c.kind !== "video") || first;
+        return { video: sound.capture, audio: null };
+    }
+    const nearest = (to, kind) => {
+        const gap = (c) => Math.abs(c.capture.sentAt - to.capture.sentAt);
+        const fitting = candidates.filter((c) => c.kind === kind && fits(c, to.duration));
+        return fitting.sort((a, b) => gap(a) - gap(b))[0] || null;
+    };
+    if (first.kind === "audio") {
+        const picture = nearest(first, "video");
+        if (picture) return { video: picture.capture, audio: first.capture };
+        return { video: (candidates.find((c) => c.kind !== "audio") || first).capture, audio: null };
+    }
+    const sound = first.kind === "video" ? nearest(first, "audio") : null;
+    return { video: first.capture, audio: sound?.capture ?? null };
 }
 
 // --- Reading a tab ---------------------------------------------------------------------------
@@ -469,6 +495,7 @@ function playersInPage() {
         return {
             loaded: Boolean(src || el.srcObject),
             hasMedia: el.readyState > 0,
+            audio: el.tagName === "AUDIO",
             area: width * height,
             src: /^https?:/.test(src) ? src : null,
             duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null,
@@ -476,11 +503,12 @@ function playersInPage() {
     });
 }
 
-// The tab's main player, as {frameId, src, duration, waiting}: in the frame of the largest player
-// that has loaded something (another frame's empty placeholder doesn't count), the largest player.
-// src is null when a script feeds it, duration null until it's known. waiting means the player has
-// no media yet, as before playback starts: what its frame fetched so far is other players', such
-// as a preview of the next video.
+// The tab's main player, as {frameId, src, duration, audio, waiting}: in the frame of the largest
+// player that has loaded something (another frame's empty placeholder doesn't count), the largest
+// player. src is null when a script feeds it, duration null until it's known, audio true for an
+// <audio> element. waiting means the player has no source yet, as before playback starts: what its
+// frame fetched so far is other players', such as a preview of the next video. A player fed by a
+// script that has started on its own media has a source (a blob: URL) before it has any media.
 async function mainPlayer(tabId) {
     const frames = await browser.scripting
         .executeScript({ target: { tabId, allFrames: true }, func: playersInPage })
@@ -490,7 +518,7 @@ async function mainPlayer(tabId) {
     players.sort((a, b) => b.loaded - a.loaded || b.area - a.area);
     const { frameId } = players[0];
     const [main] = players.filter((p) => p.frameId === frameId).sort((a, b) => b.area - a.area);
-    return { frameId, src: main.src, duration: main.duration, waiting: !main.src && !main.hasMedia };
+    return { frameId, src: main.src, duration: main.duration, audio: main.audio, waiting: !main.loaded && !main.hasMedia };
 }
 
 // Reads the tab, and fetches url from it when url is given. Null without access to the tab
@@ -662,9 +690,9 @@ async function loadFresh(url, source, d, isCancelled) {
             if (!tab) return { skipped: "the hidden tab was closed" };
             if (tab.status === "complete" && !loadedAt) {
                 loadedAt = Date.now();
-                // Background tabs may not autoplay; asking costs nothing.
+                // Background tabs may not autoplay; asking costs nothing. Players in frames too.
                 await browser.scripting
-                    .executeScript({ target: { tabId }, func: startPlayersInPage })
+                    .executeScript({ target: { tabId, allFrames: true }, func: startPlayersInPage })
                     .catch(() => {});
             }
             if (loadedAt && !mediaSeenAt && Date.now() - loadedAt > HIDDEN_SETTLE_MS) break;

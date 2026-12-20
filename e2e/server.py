@@ -10,12 +10,15 @@ from urllib.parse import parse_qs, urlparse
 # Streamed MP4 files (fragmented, with a segment index), as a DASH player fetches them: the
 # picture and the sound of the video, and the picture of the next one, longer and larger.
 MEDIA_DIR = tempfile.mkdtemp()
-H264 = ['-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.0', '-pix_fmt', 'yuv420p', '-an']
+# One fragment a second (-g: a keyframe to start each), so the index lists several, as a whole
+# file's does.
+H264 = ['-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.0', '-pix_fmt', 'yuv420p', '-g', '25', '-an']
 for name, source, codec in (
         ('v', 'testsrc=size=320x240:rate=25:duration=3', H264),
         ('s', 'sine=frequency=440:duration=3', ['-c:a', 'aac', '-vn']),
         ('n', 'testsrc2=size=640x480:rate=25:duration=6', H264)):
     subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', source, *codec,
+                    '-frag_duration', '1000000',
                     '-movflags', 'dash+global_sidx', os.path.join(MEDIA_DIR, name + '.mp4')], check=True)
 MEDIA_SIZES = {name: os.path.getsize(os.path.join(MEDIA_DIR, name + '.mp4')) for name in 'vsn'}
 
