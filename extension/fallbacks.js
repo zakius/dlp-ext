@@ -370,44 +370,66 @@ function sameLength(a, b) {
     return Math.abs(a - b) <= Math.max(1, 0.005 * Math.max(a, b));
 }
 
-// The files of the video the player shows, among the whole files it fetched: {video, audio}.
-// Players that stream with Media Source Extensions (Facebook's, for one) fetch the picture and the
-// sound as two files, and while the page is open they may also fetch other videos, such as the
-// next one or a preview. A file whose length differs from the player's is another video's, and
-// so is a sound whose length differs from the picture's. Files whose length matches the player's
-// come first, then those of unknown length (not an MP4, or its track list isn't at the start);
-// in each group the largest first, as the player fetched the most of it. The picture's sound is
-// the one the player started on nearest in time to it, and the other way round. An <audio>
-// player's file is a sound, so video holds the sound. audio is null when the picture holds both or
-// can't be told; the result is null when no file can be the player's.
+// The files of the video the player shows, among the whole files it fetched: {video, audio,
+// checked}. Players that stream with Media Source Extensions (Facebook's, for one) fetch the
+// picture and the sound as two files, and while the page is open they may also fetch other
+// videos, such as the next one or a preview. A file whose length differs from the player's is
+// another video's, and so is a sound whose length differs from the picture's. Files whose length
+// matches the player's come first, then those of unknown length (not an MP4, or its track list
+// isn't at the start); in each group the largest first, as the player fetched the most of it.
+// The picture's sound is the one the player started on nearest in time to it, and the other way
+// round. An <audio> player's file is a sound, so video holds the sound. audio is null when the
+// picture holds both or can't be told; checked says what the files turned out to be, for the
+// log. The result is null when no file can be the player's.
 async function pictureAndSound(tabId, list, player) {
-    const files = wholeFiles(list).slice(0, MAX_TRACK_PROBES);
-    // One round, so a cancelled download waits for at most one probe's timeout.
-    const infos = await Promise.all(files.map((c) => trackInfo(tabId, c)));
-    const all = files.map((capture, i) => ({ capture, kind: infos[i]?.kind ?? null, duration: infos[i]?.duration ?? null }));
-    const fits = (c, length) => !length || c.duration == null || sameLength(c.duration, length);
-    const candidates = [
-        ...all.filter((c) => player?.duration && c.duration != null && sameLength(c.duration, player.duration)),
-        ...all.filter((c) => !player?.duration || c.duration == null),
-    ];
+    const files = wholeFiles(list);
+    const length = player?.duration;
+    const checked = [];
+    // At most MAX_TRACK_PROBES files a round, all at once, so a cancelled download waits for at
+    // most one probe's timeout a round.
+    const check = async (some) => {
+        const infos = await Promise.all(some.map((c) => trackInfo(tabId, c)));
+        const found = some.map((capture, i) => ({ capture, kind: infos[i]?.kind ?? null, duration: infos[i]?.duration ?? null }));
+        checked.push(...found);
+        return [
+            ...found.filter((c) => length && c.duration != null && sameLength(c.duration, length)),
+            ...found.filter((c) => !length || c.duration == null),
+        ];
+    };
+    const candidates = await check(files.slice(0, MAX_TRACK_PROBES));
+    const result = (video, audio) => {
+        const seconds = (s) => (s ? `${s.toFixed(1)} s` : "unknown length");
+        const what = checked.map((c) => `${c.kind || "?"} ${seconds(c.duration)}`).join(", ");
+        const of = length ? `, the player's ${seconds(length)}` : "";
+        return { video, audio, checked: `checked ${checked.length} of ${files.length} files${of}: ${what}` };
+    };
     const [first] = candidates;
     if (!first) return null;
     if (player?.audio) {
         const sound = candidates.find((c) => c.kind === "audio") || candidates.find((c) => c.kind !== "video") || first;
-        return { video: sound.capture, audio: null };
+        return result(sound.capture, null);
     }
+    const gap = (to) => (c) => Math.abs(c.capture.sentAt - to.capture.sentAt);
     const nearest = (to, kind) => {
-        const gap = (c) => Math.abs(c.capture.sentAt - to.capture.sentAt);
-        const fitting = candidates.filter((c) => c.kind === kind && fits(c, to.duration));
-        return fitting.sort((a, b) => gap(a) - gap(b))[0] || null;
+        const fitting = candidates.filter((c) => c.kind === kind && (c.duration == null || !to.duration || sameLength(c.duration, to.duration)));
+        return fitting.sort((a, b) => gap(to)(a) - gap(to)(b))[0] || null;
     };
     if (first.kind === "audio") {
         const picture = nearest(first, "video");
-        if (picture) return { video: picture.capture, audio: first.capture };
-        return { video: (candidates.find((c) => c.kind !== "audio") || first).capture, audio: null };
+        if (picture) return result(picture.capture, first.capture);
+        return result((candidates.find((c) => c.kind !== "audio") || first).capture, null);
     }
-    const sound = first.kind === "video" ? nearest(first, "audio") : null;
-    return { video: first.capture, audio: sound?.capture ?? null };
+    if (first.kind !== "video") return result(first.capture, null);
+    let sound = nearest(first, "audio");
+    const rest = files.slice(MAX_TRACK_PROBES);
+    if (!sound && rest.length > 0) {
+        // A feed's other videos can fill the first round, and a sound is smaller than its
+        // picture: look among the rest, nearest in time to the picture first.
+        rest.sort((a, b) => Math.abs(a.sentAt - first.capture.sentAt) - Math.abs(b.sentAt - first.capture.sentAt));
+        candidates.push(...(await check(rest.slice(0, MAX_TRACK_PROBES))));
+        sound = nearest(first, "audio");
+    }
+    return result(first.capture, sound?.capture ?? null);
 }
 
 // --- Reading a tab ---------------------------------------------------------------------------
@@ -570,17 +592,18 @@ function sameDocument(a, b) {
 async function mediaJob(tabId, info) {
     const player = await mainPlayer(tabId);
     if (player?.waiting) return null;
-    const job = (video, audio) => ({
+    const job = (video, audio, checked) => ({
         url: video.url,
         headers: { ...browserHeaders(info), ...video.headers },
         title: info.title,
         audioUrl: audio?.url,
+        checked,
     });
     const list = playerCaptures(tabId, player);
     const best = list && bestOf(list);
     if (best?.kind === "manifest") return job(best);
     const pair = best && (await pictureAndSound(tabId, list, player));
-    if (pair) return job(pair.video, pair.audio);
+    if (pair) return job(pair.video, pair.audio, pair.checked);
     return player?.src ? { url: player.src, headers: browserHeaders(info), title: info.title } : null;
 }
 

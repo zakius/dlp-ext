@@ -194,6 +194,19 @@ function tabWithFiles(files, players = []) {
 
 const player = (extra) => ({ loaded: true, hasMedia: true, playing: true, area: 1000, src: null, duration: null, ...extra });
 
+test("a sound smaller than a feed's other videos is still found", async () => {
+    // The picture of the post, sixteen larger files of other posts, then the post's sound.
+    const files = { "post-v": ["vide", 30], "post-a": ["soun", 30] };
+    for (let i = 0; i < 16; i++) files[`other-${i}`] = ["vide", 60];
+    const { fetched, step } = tabWithFiles(files, [player({ duration: 30 })]);
+    fetched("v", "post-v", 50, 90000);
+    for (let i = 0; i < 16; i++) fetched(`o${i}`, `other-${i}`, i, 50000);
+    fetched("a", "post-a", 51, 100);
+    const job = await step();
+    expect([job.url, job.audioUrl]).toEqual(["https://cdn.invalid/post-v.mp4", "https://cdn.invalid/post-a.mp4"]);
+    expect(job.checked).toStartWith("checked 18 of 18 files, the player's 30.0 s: video 30.0 s, video 60.0 s");
+});
+
 test("of two players that show as much, the playing one is the main one", async () => {
     // A reel left paused beside the shown one, as large, and first on the page.
     const { fetched, step } = tabWithFiles({ "next-v": ["vide", 40], "shown-v": ["vide", 25.72] }, [

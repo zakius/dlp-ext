@@ -785,6 +785,7 @@ function logStep(d, job) {
     let result = `trying ${job.url}`;
     if (job.pageHtml) result += ` with the browser's page, ${job.pageHtml.length} characters from ${job.pageUrl}`;
     if (job.audioUrl) result += ` with the sound from ${job.audioUrl}`;
+    if (job.checked) result += ` (${job.checked})`;
     if (job.skipped) result = `skipped: ${job.skipped}`;
     try {
         port?.postMessage({ type: "log", message: `Download ${d.id}, ${d.method} step ${result}` });
