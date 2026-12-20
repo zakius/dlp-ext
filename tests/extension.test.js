@@ -192,7 +192,18 @@ function tabWithFiles(files, players = []) {
     return { run, fetched, step };
 }
 
-const player = (extra) => ({ loaded: true, hasMedia: true, area: 1000, src: null, duration: null, ...extra });
+const player = (extra) => ({ loaded: true, hasMedia: true, playing: true, area: 1000, src: null, duration: null, ...extra });
+
+test("of two players that show as much, the playing one is the main one", async () => {
+    // A reel left paused beside the shown one, as large, and first on the page.
+    const { fetched, step } = tabWithFiles({ "next-v": ["vide", 40], "shown-v": ["vide", 25.72] }, [
+        player({ playing: false, duration: 40 }),
+        player({ duration: 25.72 }),
+    ]);
+    fetched("1", "next-v", 1, 9000);
+    fetched("2", "shown-v", 2, 4000);
+    expect((await step()).url).toBe("https://cdn.invalid/shown-v.mp4");
+});
 
 test("the player's video is told from others it fetched by its length, and so is its sound", async () => {
     // As Facebook's player did: the next video, fetched the most, and a sound of a third video

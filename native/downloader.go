@@ -690,6 +690,12 @@ func buildYtdlpArgs(j ytdlpJob) []string {
 		// regex takes it back out.
 		literal := strings.NewReplacer("%", "%%", ":", `\:`).Replace(title)
 		args = append(args, "--parse-metadata", `pre_process:[`+literal+`]:^\[(?P<title>.+)\]$`)
+		// yt-dlp names a bare media URL after all of it past the last slash, query and all, and
+		// the id goes into the file name: name it after the file instead.
+		if j.MediaPair == "" {
+			id := strings.NewReplacer("%", "%%", ":", `\:`).Replace(mediaID(j.URL))
+			args = append(args, "--parse-metadata", `pre_process:[`+id+`]:^\[(?P<id>.+)\]$`)
+		}
 	}
 
 	// Pass detected JS runtime if user didn't explicitly configure --js-runtimes.

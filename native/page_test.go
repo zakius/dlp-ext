@@ -109,7 +109,7 @@ func TestRealYtdlpMediaWithBrowserHeaders(t *testing.T) {
 	// yt-dlp reads a bare word as a field name, and a trailing backslash escapes what follows.
 	for i, title := range []string{`Odc. 5: 100% "Łódź" [1]`, "Vimeo", `foo\`} {
 		msg := h.run(t, &IncomingMessage{
-			Type: "download", ID: "media" + strconv.Itoa(i), URL: srv.URL + "/v/stream.mp4?sig=" + strconv.Itoa(i), YtdlpPath: bin,
+			Type: "download", ID: "media" + strconv.Itoa(i), URL: srv.URL + "/v/stream.mp4?sig=" + strconv.Itoa(i) + "&host=cdn.example.net", YtdlpPath: bin,
 			Headers: map[string]string{"Referer": "https://site.invalid/watch/1?key=private", "Accept-Language": "pl",
 				"X-Access": "login", "Authorization": "Bearer login"},
 			Title: title,
@@ -119,6 +119,10 @@ func TestRealYtdlpMediaWithBrowserHeaders(t *testing.T) {
 		}
 		if got := msg["title"]; got != title {
 			t.Fatalf("title %q came back as %q", title, got)
+		}
+		// Named after the file, not its query.
+		if name := filepath.Base(msg["filepath"].(string)); !strings.HasSuffix(name, " - stream.mp4") {
+			t.Fatalf("file name %q", name)
 		}
 	}
 }

@@ -486,26 +486,31 @@ async function readTabInPage(url, maxBytes) {
     return info;
 }
 
-// The players in this frame: their size, whether they have a source and any media yet, what they
-// play when that's a URL, and their length once known.
+// The players in this frame: how much of them is on screen, whether they play, have a source and
+// any media yet, what they play when that's a URL, and their length once known. A feed of short
+// videos (Facebook's reels) keeps the ones before and after the shown one loaded, as large as it
+// but out of view, so only the visible part counts.
 function playersInPage() {
+    const onScreen = (start, end, size) => Math.max(0, Math.min(end, size) - Math.max(start, 0));
     return [...document.querySelectorAll("video, audio")].map((el) => {
-        const { width, height } = el.getBoundingClientRect();
+        const { left, top, right, bottom } = el.getBoundingClientRect();
+        const shown = !el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
         const src = el.currentSrc || el.src;
         return {
             loaded: Boolean(src || el.srcObject),
             hasMedia: el.readyState > 0,
+            playing: !el.paused,
             audio: el.tagName === "AUDIO",
-            area: width * height,
+            area: shown ? onScreen(left, right, innerWidth) * onScreen(top, bottom, innerHeight) : 0,
             src: /^https?:/.test(src) ? src : null,
             duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null,
         };
     });
 }
 
-// The tab's main player, as {frameId, src, duration, audio, waiting}: in the frame of the largest
-// player that has loaded something (another frame's empty placeholder doesn't count), the largest
-// player. src is null when a script feeds it, duration null until it's known, audio true for an
+// The tab's main player, as {frameId, src, duration, audio, waiting}: in the frame of the player
+// most on screen that has loaded something (another frame's empty placeholder doesn't count), the
+// player most on screen, a playing one when two show as much. src is null when a script feeds it, duration null until it's known, audio true for an
 // <audio> element. waiting means the player has no source yet, as before playback starts: what its
 // frame fetched so far is other players', such as a preview of the next video. A player fed by a
 // script that has started on its own media has a source (a blob: URL) before it has any media.
@@ -515,9 +520,10 @@ async function mainPlayer(tabId) {
         .catch(() => []);
     const players = frames.flatMap((f) => (f.result || []).map((p) => ({ frameId: f.frameId, ...p })));
     if (players.length === 0) return null;
-    players.sort((a, b) => b.loaded - a.loaded || b.area - a.area);
+    const larger = (a, b) => b.area - a.area || b.playing - a.playing;
+    players.sort((a, b) => b.loaded - a.loaded || larger(a, b));
     const { frameId } = players[0];
-    const [main] = players.filter((p) => p.frameId === frameId).sort((a, b) => b.area - a.area);
+    const [main] = players.filter((p) => p.frameId === frameId).sort(larger);
     return { frameId, src: main.src, duration: main.duration, audio: main.audio, waiting: !main.loaded && !main.hasMedia };
 }
 
