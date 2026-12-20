@@ -364,21 +364,28 @@ async function trackInfo(tabId, capture) {
     }
 }
 
-// Whether two lengths in seconds are one video's. A picture and its sound may differ by a frame or
-// an audio packet; another video rarely comes within a second.
+// Whether a file's length in seconds is the player's: within a frame or an audio packet, and
+// another video rarely comes within a second.
 function sameLength(a, b) {
     return Math.abs(a - b) <= Math.max(1, 0.005 * Math.max(a, b));
+}
+
+// How far a picture's length may be from its sound's. A soundtrack may end before the picture
+// does: on Facebook a 34.7 s picture came with a 33.4 s sound. Another video's sound, such as
+// the 17.7 s one fetched beside a silent 25.7 s video, stays out.
+function soundGap(length) {
+    return Math.max(3, 0.1 * length);
 }
 
 // The files of the video the player shows, among the whole files it fetched: {video, audio,
 // checked}. Players that stream with Media Source Extensions (Facebook's, for one) fetch the
 // picture and the sound as two files, and while the page is open they may also fetch other
 // videos, such as the next one or a preview. A file whose length differs from the player's is
-// another video's, and so is a sound whose length differs from the picture's. Files whose length
-// matches the player's come first, then those of unknown length (not an MP4, or its track list
-// isn't at the start); in each group the largest first, as the player fetched the most of it.
-// The picture's sound is the one the player started on nearest in time to it, and the other way
-// round. An <audio> player's file is a sound, so video holds the sound. audio is null when the
+// another video's, and so is a sound further from the picture's length than soundGap. Files
+// whose length matches the player's come first, then those of unknown length (not an MP4, or its
+// track list isn't at the start); in each group the largest first, as the player fetched the most
+// of it. The picture's sound is the one closest to it in length, then the one the player started
+// on nearest in time to it, and the other way round. An <audio> player's file is a sound, so video holds the sound. audio is null when the
 // picture holds both or can't be told; checked says what the files turned out to be, for the
 // log. The result is null when no file can be the player's.
 async function pictureAndSound(tabId, list, player) {
@@ -410,9 +417,12 @@ async function pictureAndSound(tabId, list, player) {
         return result(sound.capture, null);
     }
     const gap = (to) => (c) => Math.abs(c.capture.sentAt - to.capture.sentAt);
+    // The other half of to: of the files of kind within soundGap of its length, the one closest in
+    // length, then in time. Any file checked counts, as the sound's length may not be the player's.
     const nearest = (to, kind) => {
-        const fitting = candidates.filter((c) => c.kind === kind && (c.duration == null || !to.duration || sameLength(c.duration, to.duration)));
-        return fitting.sort((a, b) => gap(to)(a) - gap(to)(b))[0] || null;
+        const off = (c) => (c.duration == null || !to.duration ? 0 : Math.abs(c.duration - to.duration));
+        const fitting = checked.filter((c) => c.kind === kind && (!to.duration || off(c) <= soundGap(to.duration)));
+        return fitting.sort((a, b) => off(a) - off(b) || gap(to)(a) - gap(to)(b))[0] || null;
     };
     if (first.kind === "audio") {
         const picture = nearest(first, "video");
