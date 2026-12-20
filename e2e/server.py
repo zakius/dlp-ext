@@ -16,11 +16,12 @@ H264 = ['-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.0', '-pix_fmt'
 for name, source, codec in (
         ('v', 'testsrc=size=320x240:rate=25:duration=3', H264),
         ('s', 'sine=frequency=440:duration=3', ['-c:a', 'aac', '-vn']),
+        ('d', 'sine=frequency=880:duration=3', ['-c:a', 'aac', '-vn']),
         ('n', 'testsrc2=size=640x480:rate=25:duration=6', H264)):
     subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', source, *codec,
                     '-frag_duration', '1000000',
                     '-movflags', 'dash+global_sidx', os.path.join(MEDIA_DIR, name + '.mp4')], check=True)
-MEDIA_SIZES = {name: os.path.getsize(os.path.join(MEDIA_DIR, name + '.mp4')) for name in 'vsn'}
+MEDIA_SIZES = {name: os.path.getsize(os.path.join(MEDIA_DIR, name + '.mp4')) for name in 'vsdn'}
 
 PAGES = {
     # Anyone may load it, so yt-dlp needs no help.
@@ -40,8 +41,10 @@ PAGES = {
     # Like Facebook's player: it streams picture and sound as two files, fetched in fragments named
     # in the query. Like its reels, the next video plays first in a player as large, out of view
     # and first on the page, and the player fetches more of it. Like any DASH player it sets each
-    # video's length from its manifest. The captured step must find the shown video's two files by
-    # their length, download them whole and merge them.
+    # video's length from its manifest. Right after the picture it fetches another sound as long
+    # as its own, which it doesn't play, so length and timing alone would pick that one. The
+    # captured step must find the two files the shown player plays, download them whole and merge
+    # them.
     '/dash': ('Dash clip', '<video width="640" height="360" style="position: absolute; top: 200vh"></video>'
               '<video width="640" height="360"></video><script>'
               f'const sizes = {MEDIA_SIZES};'
@@ -52,13 +55,14 @@ PAGES = {
               "const play = (el, length, files) => new Promise((played) => {"
               " const ms = new MediaSource(); el.muted = true; el.src = URL.createObjectURL(ms);"
               " ms.addEventListener('sourceopen', async () => { ms.duration = length;"
-              # Chromium takes no new SourceBuffer once one has media, so all come first.
-              "  const buffers = files.map(([f, type]) => [f, ms.addSourceBuffer(type)]);"
-              "  for (const [f, buffer] of buffers) { for (const part of await whole(f)) {"
+              # Chromium takes no new SourceBuffer once one has media, so all come first. A file of
+              # no type is fetched and not played.
+              "  const buffers = files.map(([f, type]) => [f, type && ms.addSourceBuffer(type)]);"
+              "  for (const [f, buffer] of buffers) { const parts = await whole(f); if (!buffer) continue; for (const part of parts) {"
               "   buffer.appendBuffer(part); await new Promise((done) => buffer.addEventListener('updateend', done, { once: true })); } }"
               "  el.play().catch(() => {}); played(); }, { once: true }); });"
               "const [next, shown] = document.querySelectorAll('video');"
-              "play(next, 6, [['n', picture]]).then(() => play(shown, 3, [['v', picture], ['s', sound]]));"
+              "play(next, 6, [['n', picture]]).then(() => play(shown, 3, [['v', picture], ['d', null], ['s', sound]]));"
               "</script>", True),
     # A script fetches a link that expires: the fresh step, once the tab's own link has expired.
     '/fresh': ('Fresh clip', "<script>fetch('/media/c.mp4?t=' + Date.now())</script>", True),
@@ -94,7 +98,7 @@ class Site(BaseHTTPRequestHandler):
                 and (logged_in or (self.headers.get('Referer') == 'http://127.0.0.1:8000/'
                                    and not self.headers.get('X-Access'))):
             self.send_media()
-        elif url.path in ('/media/v.mp4', '/media/s.mp4', '/media/n.mp4') and query.get('sig') == ['dash-sig'] \
+        elif url.path in ('/media/v.mp4', '/media/s.mp4', '/media/d.mp4', '/media/n.mp4') and query.get('sig') == ['dash-sig'] \
                 and ('bytestart' in query  # the player's fragments
                      # The whole file, as the fallbacks ask for it: like a CDN with hotlink
                      # protection it wants the site's Referer, and the test wants no login.

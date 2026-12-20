@@ -11,17 +11,18 @@ from selenium import webdriver
 SITE = 'http://127.0.0.1:8000'
 FIREFOX = os.environ.get('E2E_BROWSER', 'firefox') == 'firefox'
 # page to open, seconds to leave it open first (to let its link expire), the step expected to
-# succeed, the file it must download, and the kinds of streams that file must hold (None: not
-# checked). A page may move itself to another URL (pushState): the download is of the URL the
+# succeed, the file it must download, the kinds of streams that file must hold, and what the
+# connector log must say of how the step chose it (None: not checked). A page may move itself to another URL (pushState): the download is of the URL the
 # tab shows then.
 CASES = [
-    ('/public', 0, 'plain', 'public', None),
-    ('/markup', 0, 'page', 'markup', None),
-    ('/player', 0, 'captured', 'b.mp4', None),
-    ('/ad', 0, 'captured', 'b.mp4', None),
-    ('/spa', 0, 'captured', 'b.mp4', None),
-    ('/dash', 0, 'captured', 'v.mp4', 'video,audio'),
-    ('/fresh', 12, 'fresh', 'c.mp4', None),
+    ('/public', 0, 'plain', 'public', None, None),
+    ('/markup', 0, 'page', 'markup', None, None),
+    ('/player', 0, 'captured', 'b.mp4', None, None),
+    ('/ad', 0, 'captured', 'b.mp4', None, None),
+    ('/spa', 0, 'captured', 'b.mp4', None, None),
+    # extension/hook.js saw the player append the files.
+    ('/dash', 0, 'captured', 'v.mp4', 'video,audio', 'with the sound from http://127.0.0.1:8000/media/s.mp4?... (as the player appended them;'),
+    ('/fresh', 12, 'fresh', 'c.mp4', None, None),
 ]
 
 if FIREFOX:
@@ -90,7 +91,13 @@ def streams(path):
     return ','.join(sorted(out.stdout.split(), reverse=True))
 
 
-for path, linger, expected, expected_file, expected_streams in CASES:
+def logged(download_id):
+    """What the connector log says of a download."""
+    with open(os.path.expanduser('~/ytdlp_connector.log')) as f:
+        return ''.join(line for line in f if f'Download {download_id}' in line)
+
+
+for path, linger, expected, expected_file, expected_streams, expected_how in CASES:
     driver.switch_to.window(site_tab)
     driver.get(SITE + path)
     time.sleep(2 + linger)
@@ -117,7 +124,10 @@ for path, linger, expected, expected_file, expected_streams in CASES:
     got_streams = streams(item['filepath']) if expected_streams and item and item.get('filepath') else None
     if got_streams is not None:
         print(f'{path}: streams {got_streams}', flush=True)
-    if (not item or item['status'] != 'complete' or item.get('method') != expected or left
+    how_ok = not expected_how or (item and expected_how in logged(item['id']))
+    if not how_ok:
+        print(f'{path}: the log doesn\'t say "{expected_how}"', flush=True)
+    if (not item or item['status'] != 'complete' or item.get('method') != expected or left or not how_ok
             or expected_file not in (item.get('filepath') or '') or got_streams != expected_streams):
         failures.append(path)
 
