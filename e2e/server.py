@@ -1,5 +1,8 @@
 # A site for e2e/run.py: its pages need a login cookie, as the browser has and yt-dlp doesn't.
 # Each page hands its media out a different way, for one step of extension/fallbacks.js.
+import os
+import subprocess
+import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -19,10 +22,25 @@ PAGES = {
     # In-page navigation: a video plays, the URL changes, another plays. The download is the second.
     '/spa': ('Spa clip', "<script>fetch('/media/old.mp4?sig=old').then(() => {"
              " history.pushState(null, '', '/spa2'); setTimeout(() => fetch('/media/' + 'b.mp4?sig=' + 'player-sig'), 500); })</script>", True),
+    # Like Facebook's player: picture and sound are two files, fetched in fragments named in the
+    # query. The captured step must download both whole and merge them.
+    '/dash': ('Dash clip', "<script>"
+              "const get = (f, a, b) => fetch('/media/' + f + '.mp4?sig=' + 'dash-sig&bytestart=' + a + '&byteend=' + b);"
+              "get('v', 0, 999).then(() => get('s', 0, 499)).then(() => get('v', 1000, 4999)).then(() => get('s', 500, 999))"
+              "</script>", True),
     # A script fetches a link that expires: the fresh step, once the tab's own link has expired.
     '/fresh': ('Fresh clip', "<script>fetch('/media/c.mp4?t=' + Date.now())</script>", True),
 }
 TOKEN_LIFETIME_S = 10
+SITE = 'http://127.0.0.1:8000'
+
+# A picture-only and a sound-only fragmented MP4, as a DASH player streams them.
+MEDIA_DIR = tempfile.mkdtemp()
+for name, source, codec in (('v', 'testsrc=size=320x240:rate=25:duration=3', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-an']),
+                            ('s', 'sine=frequency=440:duration=3', ['-c:a', 'aac', '-vn'])):
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', source, *codec,
+                    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', os.path.join(MEDIA_DIR, name + '.mp4')],
+                   check=True)
 
 
 class Site(BaseHTTPRequestHandler):
@@ -52,6 +70,20 @@ class Site(BaseHTTPRequestHandler):
                 and (logged_in or (self.headers.get('Referer') == 'http://127.0.0.1:8000/'
                                    and not self.headers.get('X-Access'))):
             self.send_media()
+        elif url.path in ('/media/v.mp4', '/media/s.mp4') and query.get('sig') == ['dash-sig'] \
+                and ('bytestart' in query  # the player's fragments
+                     # The whole file, as the fallbacks ask for it: like a CDN with hotlink
+                     # protection it wants the site's Referer, and the test wants no login.
+                     or (not logged_in and (self.headers.get('Referer') or '').startswith(SITE + '/'))):
+            with open(os.path.join(MEDIA_DIR, url.path[len('/media/'):]), 'rb') as f:
+                body = f.read()
+            if 'bytestart' in query:
+                body = body[int(query['bytestart'][0]):int(query['byteend'][0]) + 1]
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')  # for the sound too, as Facebook's CDN does
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif url.path == '/media/ad.m3u8':
             self.send_response(200)
             self.send_header('Content-Type', 'application/vnd.apple.mpegurl')

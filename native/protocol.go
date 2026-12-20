@@ -27,6 +27,7 @@ type IncomingMessage struct {
 	Cookies     string            `json:"cookies,omitempty"`
 	PageHTML    string            `json:"pageHtml,omitempty"` // the browser's copy of URL; see page_plugin.py
 	PageURL     string            `json:"pageUrl,omitempty"`  // where that copy ended up after redirects
+	AudioURL    string            `json:"audioUrl,omitempty"` // the sound, when URL is a file with only a picture
 	Headers     map[string]string `json:"headers,omitempty"`  // sent with every request yt-dlp makes
 	Title       string            `json:"title,omitempty"`    // title for a bare media URL
 	Playlist    bool              `json:"playlist,omitempty"`

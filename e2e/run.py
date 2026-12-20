@@ -2,6 +2,7 @@
 # checks which step of extension/fallbacks.js each page downloads through. Run by e2e/run.sh.
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -10,15 +11,17 @@ from selenium import webdriver
 SITE = 'http://127.0.0.1:8000'
 FIREFOX = os.environ.get('E2E_BROWSER', 'firefox') == 'firefox'
 # page to open, seconds to leave it open first (to let its link expire), the step expected to
-# succeed, and the file it must download. A page may move itself to another URL (pushState):
-# the download is of the URL the tab shows then.
+# succeed, the file it must download, and the kinds of streams that file must hold (None: not
+# checked). A page may move itself to another URL (pushState): the download is of the URL the
+# tab shows then.
 CASES = [
-    ('/public', 0, 'plain', 'public'),
-    ('/markup', 0, 'page', 'markup'),
-    ('/player', 0, 'captured', 'b.mp4'),
-    ('/ad', 0, 'captured', 'b.mp4'),
-    ('/spa', 0, 'captured', 'b.mp4'),
-    ('/fresh', 12, 'fresh', 'c.mp4'),
+    ('/public', 0, 'plain', 'public', None),
+    ('/markup', 0, 'page', 'markup', None),
+    ('/player', 0, 'captured', 'b.mp4', None),
+    ('/ad', 0, 'captured', 'b.mp4', None),
+    ('/spa', 0, 'captured', 'b.mp4', None),
+    ('/dash', 0, 'captured', 'v.mp4', 'video,audio'),
+    ('/fresh', 12, 'fresh', 'c.mp4', None),
 ]
 
 if FIREFOX:
@@ -80,7 +83,14 @@ def leftovers():
 
 
 failures = []
-for path, linger, expected, expected_file in CASES:
+def streams(path):
+    """The kinds of streams a downloaded file holds, such as 'video,audio'."""
+    out = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', path],
+                         capture_output=True, text=True)
+    return ','.join(sorted(out.stdout.split(), reverse=True))
+
+
+for path, linger, expected, expected_file, expected_streams in CASES:
     driver.switch_to.window(site_tab)
     driver.get(SITE + path)
     time.sleep(2 + linger)
@@ -104,8 +114,11 @@ for path, linger, expected, expected_file in CASES:
     left = leftovers()
     summary = {k: item.get(k) for k in ('status', 'method', 'title', 'filepath', 'error')} if item else None
     print(f'{path}: {summary}; left open: {left}', flush=True)
+    got_streams = streams(item['filepath']) if expected_streams and item and item.get('filepath') else None
+    if got_streams is not None:
+        print(f'{path}: streams {got_streams}', flush=True)
     if (not item or item['status'] != 'complete' or item.get('method') != expected or left
-            or expected_file not in (item.get('filepath') or '')):
+            or expected_file not in (item.get('filepath') or '') or got_streams != expected_streams):
         failures.append(path)
 
 driver.quit()

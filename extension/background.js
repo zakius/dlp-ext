@@ -7,8 +7,9 @@ if (typeof importScripts === "function") {
 }
 
 const NATIVE_HOST_NAME = "ytdlp_connector";
-// 2.5.0 is the first to read pageHtml, pageUrl, headers and title; older ones ignore them silently.
-const MIN_CONNECTOR_VERSION = "2.5.0";
+// 2.5.0 is the first to read pageHtml, pageUrl, headers and title, and 2.5.3 audioUrl; older ones
+// ignore them silently.
+const MIN_CONNECTOR_VERSION = "2.5.3";
 const MAX_HISTORY_ITEMS = 25;
 
 const DEFAULT_SETTINGS = {
@@ -767,6 +768,7 @@ function sendToConnector(d, settings, job) {
             cookies: job.cookies || undefined,
             pageHtml: job.pageHtml || undefined,
             pageUrl: job.pageUrl || undefined,
+            audioUrl: job.audioUrl || undefined,
             headers: job.headers,
             title: job.title || undefined,
         });
@@ -782,6 +784,7 @@ function sendToConnector(d, settings, job) {
 function logStep(d, job) {
     let result = `trying ${job.url}`;
     if (job.pageHtml) result += ` with the browser's page, ${job.pageHtml.length} characters from ${job.pageUrl}`;
+    if (job.audioUrl) result += ` with the sound from ${job.audioUrl}`;
     if (job.skipped) result = `skipped: ${job.skipped}`;
     try {
         port?.postMessage({ type: "log", message: `Download ${d.id}, ${d.method} step ${result}` });
